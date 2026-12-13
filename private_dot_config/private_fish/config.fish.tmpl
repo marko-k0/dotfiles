@@ -35,14 +35,12 @@ set -gx HARNESS_ACP_PROMPT_TIMEOUT_S 900
 if status is-interactive
     # Commands to run in interactive sessions can go here
     fish_vi_key_bindings
-    #fish_ssh_agent
     refresh_tmux_vars
     user_key_bindings
 
     alias g='git'
 {{- if not $isRaspbian }}
     alias k='kubectl'
-    alias s='sgpt'
     alias kns='kubens'
 
     function q --description "llm query piped through glow"
