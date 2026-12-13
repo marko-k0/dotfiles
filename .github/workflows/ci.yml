@@ -109,7 +109,9 @@ jobs:
             pkgs="$(sed -n "/^  ${distro}:/,/^  [a-z]/p" .chezmoidata/software.yaml \
               | grep -E '^    - ' | sed 's/^    - //')"
             for pkg in $pkgs; do
-              if printf '%s\n' "$tools_section" | grep -qE "^    \"?${pkg}\"?:"; then
+              # herestring, not a pipe: `printf | grep -q` under pipefail can
+              # return 141 when grep exits before printf finishes (SC2337).
+              if grep -qE "^    \"?${pkg}\"?:" <<< "$tools_section"; then
                 echo "ERROR: ${pkg} is declared in both packages.${distro} and mise.tools" >&2
                 exit 1
               fi
