@@ -92,7 +92,10 @@ jobs:
           if grep -rn '{{' /tmp/rendered/; then
             echo "ERROR: unrendered template action in hook output" >&2; exit 1
           fi
-          shellcheck -x /tmp/rendered/*.sh
+          # Same pinned shellcheck as the plain scripts: mise x only applies to
+          # the command it wraps, it does not put the tool on PATH for later
+          # steps.
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/rendered/*.sh
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |
@@ -122,6 +125,24 @@ jobs:
           set -euo pipefail
           test "$(mise --version | awk '{print $1}')" = "$MISE_VERSION"
           ./lock.sh --check
+
+      - name: mise.lock is architecture-consistent
+        # A tool declared with a fixed asset_pattern (or a stale lock) can point
+        # an arm64 platform at an amd64 archive. The digest then verifies and
+        # the binary is still wrong, so assert the URL matches the platform.
+        run: |
+          set -euo pipefail
+          awk '
+            /^\[tools\./ { header = $0 }
+            /^url = / {
+              if ((header ~ /platforms\.[a-z0-9-]*arm64/ && $0 ~ /amd64/) ||
+                  (header ~ /platforms\.[a-z0-9-]*x64/ && $0 ~ /arm64/)) {
+                print "MISMATCH: " header " -> " $0
+                bad = 1
+              }
+            }
+            END { exit (bad ? 1 : 0) }
+          ' private_dot_config/mise/mise.lock
 
       - name: Security checks (versions pinned, installed via mise)
         run: |
