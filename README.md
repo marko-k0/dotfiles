@@ -21,7 +21,7 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
   the committed `mise.lock` (runs on every apply, ~20ms no-op), links selected
   ones into `/usr/local/bin`, and creates the `kubectl-*` plugin links
 - `run_once_after_*` scripts run **after** (TPM, plugin syncs, Claude Code,
-  Happier, Raspbian VPNs)
+  Raspbian VPNs)
 - `run_after_10_fish` runs on every apply and reconciles fish plugins to
   `fish_plugins` only when they drift (a pin change never alters the script's
   content hash, so `run_once_` would miss it)
@@ -30,13 +30,11 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
 | Script | What |
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
-| `run_once_before_20_lazyvim.sh` | migrate away from an old NvChad config (nothing is cloned; `~/.config/nvim` is fully managed) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
 | `run_once_after_20_nvim_plugins.sh` | headless `Lazy! sync` |
 | `run_once_after_30_claude.sh` | Claude Code |
-| `run_once_after_40_happier.sh` | Happier |
 | `run_once_after_50_vpn.sh` | Tailscale + NordVPN (Raspbian only) |
 | `run_onchange_55_shell.sh` | fish as login shell |
 
@@ -203,7 +201,7 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
   installs the system-integrated set
 - **Raspbian**: lighter package set (vim, no powerline), minimal fish config
   (old fish), `dot_vimrc` deployed via a templated `.chezmoiignore` rule,
-  no Neovim/mise/Claude/Happier
+  no Neovim/mise/Claude
 
 ## What's included
 
@@ -497,37 +495,6 @@ chezmoi apply
 Editing a hook's content re-runs that hook on the next apply, which is the
 intended way to change what a hook does.
 
-### Migrating from NvChad to LazyVim
-
-Neovim's config used to be an NvChad clone with a small `lua/custom` layer. It is
-now plain chezmoi-managed files, so `~/.config/nvim` is no longer a git repo and
-the plugin set comes from LazyVim plus `lua/plugins/*.lua`.
-
-The first apply handles the switch automatically
-(`run_once_before_20_lazyvim.sh`):
-
-- an existing non-LazyVim `~/.config/nvim` is **moved** to
-  `~/.config/nvim.bak-<timestamp>` (never deleted)
-- NvChad leftovers in the data dir (`nvim/nvchad`, `lazy/base46`, `lazy/ui`,
-  `lazy/nvterm`, `lazy/nvim-colorizer.lua`) are moved to
-  `~/.local/share/nvim/pre-lazyvim-<timestamp>/`. This matters: a stale base46
-  cache is what makes NvChad configs fail with
-  `cannot open .../nvim/nvchad/base46/defaults`
-
-Behaviour changes worth knowing:
-
-| Before (NvChad) | Now (LazyVim) |
-|---|---|
-| `git -C ~/.config/nvim pull` | nothing to pull: `./update.sh` updates plugins |
-| nvim-tree (`<leader>e`) | LazyVim's explorer on the same key |
-| go.nvim | LazyVim's `lang.go` extra: gopls, goimports/gofumpt, delve, neotest |
-| rust.vim + rustfmt autosave | rustaceanvim + a `BufWritePre` rustfmt autocmd |
-| Gruvbox with transparency | gruvbox-material, transparent (`lua/plugins/theme.lua`) |
-| OSC 52 clipboard | same (`lua/config/options.lua`) |
-
-Old NvChad config still available for reference:
-`~/.config/nvim.bak-<timestamp>`. Delete it once you are happy.
-
 ## Repository structure
 
 ```
@@ -541,9 +508,9 @@ dotfiles/
 ├── .chezmoiscripts/                 # All run_* hooks (chezmoi executes them;
 │   │                                # not written to $HOME); *.tmpl render from
 │   │                                # .chezmoidata/software.yaml
-│   ├── run_once_before_*.sh[.tmpl]  # distro packages, Neovim migration
+│   ├── run_once_before_*.sh[.tmpl]  # distro packages
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
-│   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, Happier, VPNs
+│   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
 ├── dot_tmux.conf                    # ~/.tmux.conf
 ├── dot_tmux.conf.common             # ~/.tmux.conf.common
@@ -718,9 +685,9 @@ upstream breakage: new tool versions, URL rot):
   shell, distro packages present, the LazyVim config loads with no startup
   errors, the fish config parses and starts
 
-Claude Code and Happier installers are skipped in CI (`DOTFILES_CI=1`):
-claude.ai serves HTTP 403 to datacenter IPs, so that install can only be
-verified on a real machine.
+The Claude Code installer is skipped in CI (`DOTFILES_CI=1`): claude.ai serves
+HTTP 403 to datacenter IPs, so that install can only be verified on a real
+machine.
 
 To run the same tests locally:
 
