@@ -3,7 +3,10 @@ README
 LICENSE
 .git
 .gitignore
+.gitleaks.toml
+.shellcheckrc
 init.sh
+lock.sh
 update.sh
 .config/fish/secrets.fish
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
