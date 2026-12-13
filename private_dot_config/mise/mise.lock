@@ -422,20 +422,17 @@ version = "0.2.0"
 backend = "github:BardiaYaghmaie/kubectl-edit-secret"
 specifiers = ["0.2.0"]
 
-[tools."github:BardiaYaghmaie/kubectl-edit-secret".options]
-asset_pattern = "kubectl-edit-secret_linux_amd64.tar.gz"
-
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.linux-arm64"]
-checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+checksum = "sha256:72231391d9cf6d6ea80e75d3ea18c1d0447f946495f2d6bedebbe95daef1505a"
 checksum_source = "mise-versions"
-url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
+url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538636"
 
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.linux-arm64-musl"]
-checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+checksum = "sha256:72231391d9cf6d6ea80e75d3ea18c1d0447f946495f2d6bedebbe95daef1505a"
 checksum_source = "mise-versions"
-url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
+url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538636"
 
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.linux-x64"]
 checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
@@ -450,42 +447,39 @@ url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v
 url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
 
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.macos-arm64"]
-checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+checksum = "sha256:02d053a3d3cd1a5ad55214df553c9a237b339c52569b89ee1f781f778be1e643"
 checksum_source = "mise-versions"
-url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
+url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538638"
 
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.macos-x64"]
-checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+checksum = "sha256:39993e0c3a9276ecfd6df00c18b21ea7c217edb10048999566da8e0feb9a8458"
 checksum_source = "mise-versions"
-url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
+url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538635"
 
 [tools."github:BardiaYaghmaie/kubectl-edit-secret"."platforms.windows-x64"]
-checksum = "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+checksum = "sha256:88ab7f4164930b29a8c979e13f56628d6f9aa5fa1d31b59c5cec0ec4927fc4b0"
 checksum_source = "mise-versions"
-url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538634"
+url = "https://github.com/BardiaYaghmaie/kubectl-edit-secret/releases/download/v0.2.0/kubectl-edit-secret_windows_amd64.zip"
+url_api = "https://api.github.com/repos/BardiaYaghmaie/kubectl-edit-secret/releases/assets/763538705"
 
 [[tools."github:ahmetb/kubectl-foreach"]]
 version = "0.3.0"
 backend = "github:ahmetb/kubectl-foreach"
 specifiers = ["0.3.0"]
 
-[tools."github:ahmetb/kubectl-foreach".options]
-asset_pattern = "kubectl-foreach_*linux_amd64.tar.gz"
-
 [tools."github:ahmetb/kubectl-foreach"."platforms.linux-arm64"]
-checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+checksum = "sha256:db293c0bfd485ee2ae2ce9300bc2a5aa9e9baa404ea853bf3e41b9d6e9feaae1"
 checksum_source = "mise-versions"
-url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
+url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608809"
 
 [tools."github:ahmetb/kubectl-foreach"."platforms.linux-arm64-musl"]
-checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+checksum = "sha256:db293c0bfd485ee2ae2ce9300bc2a5aa9e9baa404ea853bf3e41b9d6e9feaae1"
 checksum_source = "mise-versions"
-url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
+url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608809"
 
 [tools."github:ahmetb/kubectl-foreach"."platforms.linux-x64"]
 checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
@@ -500,42 +494,39 @@ url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubect
 url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
 
 [tools."github:ahmetb/kubectl-foreach"."platforms.macos-arm64"]
-checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+checksum = "sha256:fec92eafce5354992d1084a341a07005809408d09265e8054af978c4ce2a39fd"
 checksum_source = "mise-versions"
-url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
+url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608811"
 
 [tools."github:ahmetb/kubectl-foreach"."platforms.macos-x64"]
-checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+checksum = "sha256:4df4fe5680dcc8e353a2ed16a8af0260d41035807f60dd53583fc37464e87a61"
 checksum_source = "mise-versions"
-url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
+url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608808"
 
 [tools."github:ahmetb/kubectl-foreach"."platforms.windows-x64"]
-checksum = "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+checksum = "sha256:3a3fa8367f366656299f3d74700705efae4d52077ebad9fc18b7ab3b9deffb60"
 checksum_source = "mise-versions"
-url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608816"
+url = "https://github.com/ahmetb/kubectl-foreach/releases/download/v0.3.0/kubectl-foreach_v0.3.0_windows_amd64.tar.gz"
+url_api = "https://api.github.com/repos/ahmetb/kubectl-foreach/releases/assets/150608810"
 
 [[tools."github:yashbhutwala/kubectl-df-pv"]]
 version = "0.5.0"
 backend = "github:yashbhutwala/kubectl-df-pv"
 specifiers = ["0.5.0"]
 
-[tools."github:yashbhutwala/kubectl-df-pv".options]
-asset_pattern = "kubectl-df-pv_*linux_amd64.tar.gz"
-
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.linux-arm64"]
-checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+checksum = "sha256:9fa44482ee09e86ae1d6e8ed11632eab0048ae920b40a9ddfdf03b246adb731d"
 checksum_source = "mise-versions"
-url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
+url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339158"
 
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.linux-arm64-musl"]
-checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+checksum = "sha256:9fa44482ee09e86ae1d6e8ed11632eab0048ae920b40a9ddfdf03b246adb731d"
 checksum_source = "mise-versions"
-url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
+url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339158"
 
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.linux-x64"]
 checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
@@ -550,22 +541,22 @@ url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/ku
 url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
 
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.macos-arm64"]
-checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+checksum = "sha256:d802c7483703c8b3b29395540e13ef29991268d53dc29623d54fa25f906611fc"
 checksum_source = "mise-versions"
-url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
+url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339134"
 
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.macos-x64"]
-checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+checksum = "sha256:03c1ff9857173d2139e8e8ee192c9c545489983bc1ebeffd3fe00190a67e74d0"
 checksum_source = "mise-versions"
-url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
+url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_darwin_amd64.tar.gz"
+url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339164"
 
 [tools."github:yashbhutwala/kubectl-df-pv"."platforms.windows-x64"]
-checksum = "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+checksum = "sha256:9b9f3ad23247b2b43e588b796ac16669a5bf9c2b72fd6740d29a383a8ba4b4bb"
 checksum_source = "mise-versions"
-url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_linux_amd64.tar.gz"
-url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339136"
+url = "https://github.com/yashbhutwala/kubectl-df-pv/releases/download/v0.5.0/kubectl-df-pv_v0.5.0_windows_amd64.zip"
+url_api = "https://api.github.com/repos/yashbhutwala/kubectl-df-pv/releases/assets/512339159"
 
 [[tools.gitleaks]]
 version = "8.30.1"

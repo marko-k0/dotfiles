@@ -176,8 +176,11 @@ differs get a symlink in `~/.local/bin` (declared as `kubectl_plugin_links:` in
 | `kubectl df-pv` | `df-pv` | `kubectl-df_pv` |
 
 Plugins that are not in the aqua registry (`df-pv`, `foreach`, `edit-secret`)
-are installed through mise's `github:` backend with a pinned `sha256`, because
-those repos publish no signature to verify against.
+are installed through mise's `github:` backend. They are declared without an
+`asset_pattern` on purpose: mise then selects each platform's own archive
+(amd64, arm64, macOS, Windows), and the per-platform digests live in the
+committed lock. They match the publishers' `checksums.txt`, but there is no
+signature to verify against.
 
 **Project-level pins still work, with one wrinkle.** mise resolves versions per
 directory, so a repo with its own `mise.toml` overrides the pinned version inside
@@ -590,7 +593,7 @@ Install integrity, in layers:
 |---|---|
 | Pinned versions | every tool is a fixed version in `software.yaml`; `latest` is opt-in per tool |
 | Committed `mise.lock` | per-platform sha256 for all 40 tools; the hook installs with `--locked`, so an artifact outside the lock fails instead of being trusted |
-| Pinned digests | the three `github:` plugins (`df-pv`, `foreach`, `edit-secret`) carry an explicit `checksum`, since their releases are unsigned |
+| Pinned digests | every artifact is pinned by sha256 per platform in the lock. The three `github:` plugins (`df-pv`, `foreach`, `edit-secret`) publish no signature, so their digests come from their `checksums.txt` via the lock, and a republished artifact shows up as a lock diff |
 | Publisher verification | mise checks whatever the recipe declares: cosign (`cosign`, `pluto`, `trivy`, `yq`), GitHub attestations (`golangci-lint`, `uv`, `zizmor`), otherwise the release checksum file. The lock records the type it verified: `grep provenance mise.lock` |
 | Explicit settings | `aqua.cosign`, `aqua.github_attestations`, `aqua.minisign`, `aqua.slsa` are set to `true` in the rendered config so a future mise default cannot silently weaken them |
 | CI gates | `./lock.sh --check` drift gate, `gitleaks` secret scan, `zizmor` and `jactionlint` on the workflows, SHA-pinned `actions/checkout`, `permissions: contents: read` |
@@ -617,8 +620,9 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
   builds from source (a module fetch that can fail behind a proxy), so the editor
   uses Mason's copy. Nothing shadows it once `~/go/bin/gopls` is removed.
 - **No signature gate on plugins.** `edit-secret`, `df-pv` and `foreach` are
-  pinned by digest only; a digest pin freezes the artifact you reviewed but
-  cannot prove who built it.
+  pinned by digest only, and mise has no per-platform `checksum` option, so
+  those digests live in the lock rather than in `software.yaml`. A digest pin
+  freezes the artifact you reviewed but cannot prove who built it.
 - **`tmux` clipboard over mosh/ssh** lets a remote process write your local
   clipboard (OSC 52). That is required for the copy path; paste into the remote
   with the terminal's own paste, and treat clipboard content from a remote as

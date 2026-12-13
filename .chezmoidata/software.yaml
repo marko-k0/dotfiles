@@ -96,21 +96,15 @@ mise:
     # --- kubectl plugins (krew removed) ------------------------------------
     "aqua:ahmetb/kubectl-tree": "0.6.0"
     "aqua:elsesiy/kubectl-view-secret": "0.17.0"
-    # github: backend, digest-pinned: these repos publish no cosign/attestation
-    # and (for edit-secret) no aqua recipe. asset_pattern uses a wildcard so a
-    # version bump only touches the version line (and the digest).
-    "github:yashbhutwala/kubectl-df-pv":
-      version: "0.5.0"
-      checksum: "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
-      asset_pattern: "kubectl-df-pv_*linux_amd64.tar.gz"
-    "github:ahmetb/kubectl-foreach":
-      version: "0.3.0"
-      checksum: "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
-      asset_pattern: "kubectl-foreach_*linux_amd64.tar.gz"
-    "github:BardiaYaghmaie/kubectl-edit-secret":
-      version: "0.2.0"
-      checksum: "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
-      asset_pattern: "kubectl-edit-secret_linux_amd64.tar.gz"
+    # github: backend: these repos publish no cosign/attestation, and
+    # edit-secret has no aqua recipe. No asset_pattern on purpose: mise then
+    # picks each platform's archive itself, so arm64 and macOS get their own
+    # binary. A fixed pattern would apply the amd64 tarball everywhere and only
+    # the lock's (identical) checksum would "verify". Per-platform digests come
+    # from the committed lock; they match the publishers' own checksums.txt.
+    "github:yashbhutwala/kubectl-df-pv": "0.5.0"
+    "github:ahmetb/kubectl-foreach": "0.3.0"
+    "github:BardiaYaghmaie/kubectl-edit-secret": "0.2.0"
     # --- verification / security tooling -----------------------------------
     cosign: "3.1.6"
     gitleaks: "8.30.1"
