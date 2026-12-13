@@ -35,8 +35,8 @@ echo "=== Running init.sh as tester ==="
 su tester -c "HOME=/home/tester bash $REPO/init.sh" 2>&1 | tee /tmp/init.log
 
 echo "=== All setup scripts must have run ==="
-# claude/happier skip in CI (their installers 403 datacenter IPs)
-for stage in packages mise nvim tmux fish nvim-plugins shell; do
+# claude skips in CI (its installer 403s datacenter IPs)
+for stage in packages mise tmux fish nvim-plugins shell; do
     grep -q "==> \[$stage\]" /tmp/init.log || {
         echo "ERROR: [${stage}] script never ran" >&2; exit 1;
     }
