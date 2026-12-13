@@ -17,8 +17,9 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
 - `run_once_before_*` scripts run **before** dotfiles are written (distro
   packages, Neovim migration cleanup)
 - dotfiles are written (templates branch on the distro via `.osRelease`)
-- `run_after_05_mise.sh` installs the mise-managed tools (runs on every apply,
-  ~20ms no-op) and links selected ones into `/usr/local/bin`
+- `run_after_05_mise.sh` installs the mise-managed tools with `--locked` against
+  the committed `mise.lock` (runs on every apply, ~20ms no-op), links selected
+  ones into `/usr/local/bin`, and creates the `kubectl-*` plugin links
 - `run_once_after_*` scripts run **after** (TPM, plugin syncs, Claude Code,
   Happier, Raspbian VPNs)
 - `run_after_10_fish` runs on every apply and reconciles fish plugins to
@@ -30,7 +31,7 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_once_before_20_lazyvim.sh` | migrate away from an old NvChad config (nothing is cloned; `~/.config/nvim` is fully managed) |
-| `run_after_05_mise.sh.tmpl` | `mise install` + global symlinks for `global_tools` |
+| `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
 | `run_once_after_20_nvim_plugins.sh` | headless `Lazy! sync` |
@@ -49,6 +50,8 @@ go version                              # pinned binary, symlinked as /usr/local
 mise ls                                 # tools and the pins they came from
 mise which nvim && nvim --version       # shim -> versioned install
 fish -c 'kubectl version --client'      # shims resolve inside fish (incl. fish -c)
+kubectl plugin list                      # kubectl-ctx, kubectl-tree, ... all discoverable
+test -f ~/.config/mise/mise.lock && echo "lock deployed"
 git -C ~/.config/nvim status                # config is chezmoi-managed (no clone)
 nvim --headless '+lua print(vim.g.colors_name)' +qa   # gruvbox-material (LazyVim)
 ./update.sh                             # should finish with "done: everything up to date"
@@ -96,7 +99,11 @@ snippet above for readability:
 
 - **service/cluster ops tooling** (mise): `istioctl`, `kubebuilder`, `yq`,
   `fortio`, `grpcurl`, `crane`, `k9s`, `stern`, `dlv`, `golangci-lint`,
-  `kubens`, `krew`, `pluto`, `kubeconform`, `kube-score`, `trivy`, `sloth`
+  `kubens`, `pluto`, `kubeconform`, `kube-score`, `trivy`, `sloth`
+- **kubectl plugins** (mise, no krew): `kubectl-tree`, `kubectl-view-secret`,
+  `kubectl-df-pv`, `kubectl-foreach`, `kubectl-edit-secret`
+- **verification / security tooling** (mise): `cosign`, `gitleaks`,
+  `jactionlint`, `zizmor`, `shellcheck`, `shfmt`, `vale`
 - **host diagnostics** (distro): `btop`/`htop`, `ncdu`, `fio`, `tcpdump`,
   `mtr`, `iftop`, `nmap`, `lsof`, `strace`, `iotop`, `bpftrace`, `sysstat`
   (`sar`/`iostat`/`mpstat`), `perf`, plus `conntrack`, `socat`, `stress-ng`,
@@ -142,10 +149,38 @@ format-on-save autocmd needs `rustfmt`.
 
 ```bash
 $EDITOR .chezmoidata/software.yaml   # go: "1.27.3" -> "1.28.0"
+./lock.sh                            # update the committed lock (renders + locks)
 chezmoi apply                        # renders config.toml, installs, re-links
 ```
 
+`chezmoi apply` alone would fail on purpose: the hook installs with `--locked`,
+so a version that is not in `mise.lock` is rejected instead of fetched. Run
+`./lock.sh` *before* applying; CI runs `./lock.sh --check` and fails on any
+diff, which is how a republished artifact (same version, different digest) gets
+caught.
+
 `version: "latest"` opts a single tool back into tracking upstream.
+
+**kubectl plugins.** krew is not used. kubectl resolves `kubectl foo-bar` to an
+executable named `kubectl-foo_bar` only, so plugins whose shipped filename
+differs get a symlink in `~/.local/bin` (declared as `kubectl_plugin_links:` in
+`software.yaml`, recreated on every apply):
+
+| You type | mise provides | link |
+|---|---|---|
+| `kubectl tree` | `kubectl-tree` | – |
+| `kubectl foreach` | `kubectl-foreach` | – |
+| `kubectl edit-secret` | `kubectl-edit_secret` | – |
+| `kubectl ctx` / `kubectl ns` | `kubectx` / `kubens` | `kubectl-ctx` / `kubectl-ns` |
+| `kubectl view-secret` | `kubectl-view-secret` (+ aqua adds `kubectl-view_secret`) | – |
+| `kubectl df-pv` | `df-pv` | `kubectl-df_pv` |
+
+Plugins that are not in the aqua registry (`df-pv`, `foreach`, `edit-secret`)
+are installed through mise's `github:` backend. They are declared without an
+`asset_pattern` on purpose: mise then selects each platform's own archive
+(amd64, arm64, macOS, Windows), and the per-platform digests live in the
+committed lock. They match the publishers' `checksums.txt`, but there is no
+signature to verify against.
 
 **Project-level pins still work, with one wrinkle.** mise resolves versions per
 directory, so a repo with its own `mise.toml` overrides the pinned version inside
@@ -335,7 +370,7 @@ a pin (or declare `"latest"` for a tool).
 **Refreshing mise, plugins and helper tooling** - `./update.sh`:
 
 ```bash
-./update.sh            # mise self-update + upgrade + lockfile + plugin updates
+./update.sh            # mise upgrade + lockfile drift check + plugin updates
 ./update.sh --system   # also apt upgrade / pacman -Syu
 ```
 
@@ -351,15 +386,25 @@ a pin (or declare `"latest"` for a tool).
 
 ### Lockfile
 
-`~/.config/mise/mise.lock` is generated by `mise lock --global` and is
-machine-local, not managed by chezmoi (managing it would cause permanent drift
-after every regeneration).
+`~/.config/mise/mise.lock` is **committed** (repo path
+`private_dot_config/mise/mise.lock`) and deployed by chezmoi. The mise hook
+installs with `--locked`, so an artifact that is not in the lock fails instead
+of being fetched and trusted.
 
-- Regenerate: `mise lock --global`, also run by `./update.sh`
-- Used automatically by `mise install`; `mise install --locked` fails if an
-  artifact is not in the lockfile
-- It adds per-platform sha256 and download URLs. Exact versions already come
-  from `config.toml`, so losing it costs checksum reproducibility, not pins.
+- Regenerate after any pin change: `./lock.sh`, then commit. `./update.sh` only
+  reports drift (`./lock.sh --check`); a version bump is an explicit, reviewable
+  diff.
+- mise itself is pinned (`mise_version` in `software.yaml`) because the lock's
+  digests come from the aqua-registry snapshot bundled with a mise release.
+  Regenerating with a different mise version changes the lock, so the hook
+  installs the pinned version whenever the machine has another one.
+- Bumping `mise_version` and the tools in one go: change both, run `./lock.sh`
+  with the new mise installed, then commit the config and the lock together.
+- CI regenerates the lock and diffs it: a version bump is expected to change it,
+  a digest change for an unchanged version means an upstream artifact was
+  republished.
+- The lock records per-platform sha256 and URLs, plus `provenance` where the
+  recipe declares cosign, SLSA or GitHub attestations.
 
 `~/.config/nvim/lazy-lock.json` is the equivalent for Neovim: written by
 lazy.nvim on every sync/update, machine-local and likewise not managed by
@@ -375,6 +420,14 @@ so two versions cannot shadow each other:
 ```bash
 type -p kubectl kind helm cilium uv oh-my-posh   # should be mise or /usr/local/bin
 rm ~/.local/bin/kubectl ~/.local/bin/kind         # after checking each one
+```
+
+Hand-installed copies that are now pinned (`vale`) should also be removed so
+they cannot shadow the mise copy. `gopls` is not pinned: Neovim's Mason installs
+it, and a hand-built `~/go/bin/gopls` only shadows the version the editor uses.
+
+```bash
+rm -f ~/.local/bin/vale ~/go/bin/gopls
 ```
 
 The mise hook warns about any legacy copy it finds on `PATH`.
@@ -481,13 +534,15 @@ Old NvChad config still available for reference:
 dotfiles/
 ├── init.sh                          # Only entry point: chezmoi + apply
 ├── update.sh                        # Re-run hooks: toolchains + plugins
+├── lock.sh                          # Regenerate/verify the committed mise.lock
 ├── .chezmoidata/
 │   └── software.yaml                # Declarative: mise tools + distro packages
+├── .gitleaks.toml                   # Secret-scan allowlist (CI: gitleaks)
 ├── .chezmoiscripts/                 # All run_* hooks (chezmoi executes them;
 │   │                                # not written to $HOME); *.tmpl render from
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages, Neovim migration
-│   ├── run_after_05_mise.sh.tmpl    # mise install + global symlinks
+│   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, Happier, VPNs
 │   └── run_onchange_*.sh            # login shell
 ├── dot_tmux.conf                    # ~/.tmux.conf
@@ -496,6 +551,7 @@ dotfiles/
 ├── private_dot_config/
 │   ├── kitty/                       # ~/.config/kitty/
 │   ├── mise/config.toml.tmpl        # ~/.config/mise/config.toml (rendered [tools])
+│   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
@@ -527,6 +583,56 @@ chezmoi edit ~/.tmux.conf
 
 # Render a template as chezmoi would (for testing)
 chezmoi execute-template < private_dot_config/private_fish/config.fish.tmpl
+```
+
+## Security
+
+Install integrity, in layers:
+
+| Layer | What it does |
+|---|---|
+| Pinned versions | every tool is a fixed version in `software.yaml`; `latest` is opt-in per tool |
+| Committed `mise.lock` | per-platform sha256 for all 40 tools; the hook installs with `--locked`, so an artifact outside the lock fails instead of being trusted |
+| Pinned digests | every artifact is pinned by sha256 per platform in the lock. The three `github:` plugins (`df-pv`, `foreach`, `edit-secret`) publish no signature, so their digests come from their `checksums.txt` via the lock, and a republished artifact shows up as a lock diff |
+| Publisher verification | mise checks whatever the recipe declares: cosign (`cosign`, `pluto`, `trivy`, `yq`), GitHub attestations (`golangci-lint`, `uv`, `zizmor`), otherwise the release checksum file. The lock records the type it verified: `grep provenance mise.lock` |
+| Explicit settings | `aqua.cosign`, `aqua.github_attestations`, `aqua.minisign`, `aqua.slsa` are set to `true` in the rendered config so a future mise default cannot silently weaken them |
+| CI gates | `./lock.sh --check` drift gate, `gitleaks` secret scan, `zizmor` and `jactionlint` on the workflows, SHA-pinned `actions/checkout`, `permissions: contents: read` |
+
+Verify by hand:
+
+```bash
+./lock.sh --check               # regenerate in a temp dir and diff; empty diff means the repo matches upstream
+cosign verify-blob --help       # available for artifacts that publish signatures
+mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
+```
+
+**Known limits, stated rather than hidden:**
+
+- **Bootstrap installers are unverified.** `init.sh` (chezmoi) and the mise hook
+  download official install scripts over TLS and run them. Neither publishes a
+  signature for that script, so pinning a digest in the repo would break on every
+  upstream release. They are fetched to a file with a non-empty check and retried,
+  which catches truncation but not a compromised upstream. `jactionlint`
+  reports this as `unverified-download`, and CI ignores it by message.
+- **`protoc` and `fortio`** have no checksum in their aqua recipe; their lock
+  digests come from mise's metadata service rather than the publisher.
+- **`gopls` is not pinned.** mise has no aqua recipe for it and the `go:` backend
+  builds from source (a module fetch that can fail behind a proxy), so the editor
+  uses Mason's copy. Nothing shadows it once `~/go/bin/gopls` is removed.
+- **No signature gate on plugins.** `edit-secret`, `df-pv` and `foreach` are
+  pinned by digest only, and mise has no per-platform `checksum` option, so
+  those digests live in the lock rather than in `software.yaml`. A digest pin
+  freezes the artifact you reviewed but cannot prove who built it.
+- **`tmux` clipboard over mosh/ssh** lets a remote process write your local
+  clipboard (OSC 52). That is required for the copy path; paste into the remote
+  with the terminal's own paste, and treat clipboard content from a remote as
+  untrusted.
+
+On each machine, remove hand-installed copies so nothing shadows a pinned tool:
+
+```bash
+rm -f ~/.local/bin/{nvim,helm,k3d,kind,kubectl,oh-my-posh,uv,uvx,vale}
+rm -f ~/go/bin/gopls /usr/local/bin/protoc
 ```
 
 ## Troubleshooting

@@ -247,7 +247,8 @@ printf '%s\n' "$fzf_bindings" | grep -q '_fzf_search_history' || {
 }
 
 pinned_go="$(tool_pin go)"
-pinned_nvim="$(tool_pin neovim)"
+pinned_nvim="$(tool_pin 'aqua:neovim/neovim')"
+pinned_mise="$(grep -m1 '^  mise_version:' "$DATA" | sed 's/.*"\(.*\)"/\1/')"
 echo "pinned: go=${pinned_go} neovim=${pinned_nvim}"
 if [ -n "$pinned_go" ] && [ "$pinned_go" != "latest" ]; then
     test "$(/usr/local/bin/go env GOVERSION)" = "go${pinned_go}"
@@ -266,10 +267,26 @@ if [ -n "$pinned_nvim" ] && [ "$pinned_nvim" != "latest" ]; then
 fi
 
 # ops tooling: every declared mise tool must resolve through the shims
-su tester -c "fish -c 'command -q istioctl; and command -q kubebuilder; and command -q yq; and command -q fortio; and command -q grpcurl; and command -q crane; and command -q k9s; and command -q stern; and command -q dlv; and command -q golangci-lint; and command -q kubens; and command -q kubectx; and command -q krew; and command -q pluto; and command -q kubeconform; and command -q kube-score; and command -q trivy; and command -q sloth; and command -q k3d; and command -q protoc'" || {
-    echo "ERROR: one or more mise ops tools are not on PATH (istioctl kubebuilder yq fortio grpcurl crane k9s stern dlv golangci-lint kubens kubectx krew pluto kubeconform kube-score trivy sloth k3d protoc)" >&2
+su tester -c "fish -c 'command -q istioctl; and command -q kubebuilder; and command -q yq; and command -q fortio; and command -q grpcurl; and command -q crane; and command -q k9s; and command -q stern; and command -q dlv; and command -q golangci-lint; and command -q kubens; and command -q kubectx; and command -q pluto; and command -q kubeconform; and command -q kube-score; and command -q trivy; and command -q sloth; and command -q k3d; and command -q protoc; and command -q kubectl-tree; and command -q kubectl-view-secret; and command -q df-pv; and command -q kubectl-foreach; and command -q kubectl-edit_secret; and command -q cosign; and command -q gitleaks; and command -q jactionlint; and command -q zizmor; and command -q vale; and command -q shellcheck; and command -q shfmt'" || {
+    echo "ERROR: one or more mise tools are not on PATH" >&2
     exit 1
 }
+
+# mise itself must be the pinned version (the lockfile is only reproducible
+# under that version), and plugins must be reachable as `kubectl <name>`.
+su tester -c "fish -c 'mise --version'" | grep -F "$pinned_mise" >/dev/null || {
+    echo "ERROR: mise is not the pinned ${pinned_mise}" >&2
+    exit 1
+}
+# See ubuntu.sh: duplicate listings make `kubectl plugin list` exit 1.
+plugins="$(su tester -c "fish -c 'kubectl plugin list 2>/dev/null || true'")"
+[ -n "$plugins" ] || { echo "ERROR: kubectl plugin list returned nothing" >&2; exit 1; }
+for p in kubectl-ctx kubectl-ns kubectl-tree kubectl-view_secret kubectl-df_pv kubectl-foreach kubectl-edit_secret; do
+    printf '%s\n' "$plugins" | grep -q "/${p}$" || {
+        echo "ERROR: kubectl plugin ${p} is not discoverable" >&2
+        exit 1
+    }
+done
 # distro diagnostics: binaries provided by the apt/pacman lists
 for b in conntrack socat stress-ng iperf3 hping3 tree htop btop ncdu fio \
     tcpdump mtr iftop nmap lsof strace iotop sar ss ip perf df du ps vmstat; do

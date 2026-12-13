@@ -24,5 +24,14 @@ esac
 if command -v claude >/dev/null 2>&1; then
     log "Claude Code already installed"
 else
-    curl -fsSL https://claude.ai/install.sh | bash
+    # Download first: `curl ... | bash` runs an empty/truncated script and
+    # exits 0 when the download fails, which reads as success.
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    if curl -fsSL --max-time 120 -o "$tmp" https://claude.ai/install.sh && [ -s "$tmp" ]; then
+        bash "$tmp"
+    else
+        echo "ERROR: [claude] could not download the installer" >&2
+        exit 1
+    fi
 fi

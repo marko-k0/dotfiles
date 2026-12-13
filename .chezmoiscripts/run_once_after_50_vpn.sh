@@ -20,7 +20,15 @@ if command -v tailscale >/dev/null 2>&1; then
     log "tailscale already installed"
 else
     log "Installing Tailscale..."
-    curl -fsSL https://tailscale.com/install.sh | sh
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    if curl -fsSL --max-time 120 -o "$tmp" https://tailscale.com/install.sh && [ -s "$tmp" ]; then
+        sh "$tmp"
+    else
+        echo "ERROR: [vpn] could not download the Tailscale installer" >&2
+        exit 1
+    fi
+    rm -f "$tmp"
     log "After install: run 'sudo tailscale up' to join your tailnet"
 fi
 
@@ -28,6 +36,14 @@ if command -v nordvpn >/dev/null 2>&1; then
     log "nordvpn already installed"
 else
     log "Installing NordVPN..."
-    sh -c "$(curl -sSf https://downloads.nordcdn.com/apps/linux/install.sh)"
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    if curl -fsSL --max-time 120 -o "$tmp" https://downloads.nordcdn.com/apps/linux/install.sh && [ -s "$tmp" ]; then
+        sh "$tmp"
+    else
+        echo "ERROR: [vpn] could not download the NordVPN installer" >&2
+        exit 1
+    fi
+    rm -f "$tmp"
     log "After install: run 'nordvpn login' and 'nordvpn connect'"
 fi

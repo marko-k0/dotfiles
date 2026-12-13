@@ -1,0 +1,15 @@
+# gitleaks configuration (used by CI and `gitleaks detect`).
+# Extends the default rule set; only repo-specific placeholders are allowed.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known placeholders committed on purpose"
+regexes = [
+  '''sk-litellm-local''',
+  '''LITELLM_MASTER_KEY''',
+]
+paths = [
+  # the codecompanion adapter documents the placeholder key in a comment
+  '''private_dot_config/nvim/lua/plugins/ai\.lua''',
+]

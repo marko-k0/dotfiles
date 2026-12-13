@@ -1,9 +1,9 @@
 #!/bin/bash
 # Installs the mise-managed tools declared in .chezmoidata/software.yaml and
-# optionally links them into a system PATH directory as real binaries.
-# Runs on every apply (run_after_), after ~/.config/mise/config.toml is written,
-# and before the run_once_after_* plugin bootstraps. Idempotent: a no-op costs
-# about 20ms when everything is current.
+# links selected binaries into a system PATH directory.
+# Runs on every apply (run_after_), after ~/.config/mise/config.toml and
+# mise.lock are written, and before the run_once_after_* plugin bootstraps.
+# Idempotent: a no-op costs about 20ms when everything is current.
 set -euo pipefail
 log()  { echo "==> [mise] $*"; }
 warn() { echo "WARNING: [mise] $*" >&2; }
@@ -12,6 +12,7 @@ INSTALL_MODE="{{ .mise.install_mode }}"
 GLOBAL_TOOLS="{{ join " " .mise.global_tools }}"
 LINK_DIR="{{ .mise.global_link_dir }}"
 ALL_TOOLS="{{ range $name, $_ := .mise.tools }}{{ $name }} {{ end }}"
+MISE_VERSION="{{ .mise.mise_version }}"
 
 # Raspbian: vim-only setup, no mise-managed tools there.
 if [ -r /etc/os-release ]; then
@@ -22,16 +23,59 @@ if [ -r /etc/os-release ]; then
     esac
 fi
 
-# mise itself stays user-local, so updating it never needs sudo.
-if ! command -v mise >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/mise" ]; then
-    log "Installing mise"
-    sh -c "$(curl -fsSL https://mise.run)"
-fi
-MISE="$(command -v mise 2>/dev/null || true)"
-[ -n "$MISE" ] || MISE="$HOME/.local/bin/mise"
-if [ ! -x "$MISE" ]; then
-    warn "mise is not available and could not be installed"
-    exit 1
+# mise itself stays user-local, so installing it never needs sudo. The version
+# is pinned in software.yaml because mise bundles an aqua-registry snapshot: the
+# committed mise.lock is only reproducible under the same mise version.
+install_mise() {
+    local tmp rc=0
+    tmp="$(mktemp)"
+    # Fetch to a file first: `sh -c "$(curl ...)"` exits 0 on an empty download.
+    if curl -fsSL --max-time 60 -o "$tmp" https://mise.run && [ -s "$tmp" ]; then
+        MISE_VERSION="$MISE_VERSION" sh "$tmp" || rc=$?
+    else
+        rc=1
+    fi
+    rm -f "$tmp"
+    return "$rc"
+}
+
+mise_version() { "$1" --version 2>/dev/null | awk '{print $1}'; }
+
+# Prefer a mise that matches the pin, wherever it is. A different version left
+# behind by an older setup is replaced rather than used: the lock's digests come
+# from the aqua-registry snapshot bundled with the pinned release.
+MISE=""
+for candidate in "$(command -v mise 2>/dev/null || true)" "$HOME/.local/bin/mise"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ] &&
+        [ "$(mise_version "$candidate")" = "$MISE_VERSION" ]; then
+        MISE="$candidate"
+        break
+    fi
+done
+
+if [ -z "$MISE" ]; then
+    log "Installing mise ${MISE_VERSION}"
+    attempt=1
+    until install_mise; do
+        if [ "$attempt" -ge 3 ]; then
+            warn "could not install mise after 3 attempts"
+            exit 1
+        fi
+        warn "mise install failed (attempt ${attempt}/3), retrying in 5s"
+        attempt=$((attempt + 1))
+        sleep 5
+    done
+    for candidate in "$HOME/.local/bin/mise" "$(command -v mise 2>/dev/null || true)"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ] &&
+            [ "$(mise_version "$candidate")" = "$MISE_VERSION" ]; then
+            MISE="$candidate"
+            break
+        fi
+    done
+    if [ -z "$MISE" ]; then
+        warn "mise ${MISE_VERSION} is not available after installing; remove any other mise from PATH"
+        exit 1
+    fi
 fi
 
 # Symlink a tool's real binaries into LINK_DIR. No shims: zero per-invocation
@@ -60,15 +104,44 @@ link_tool() {
     done
 }
 
+# kubectl resolves `kubectl foo-bar` to kubectl-foo_bar (no dash fallback), so a
+# plugin whose shipped executable has another name needs a link. krew used to do
+# this; the pairs are declared in software.yaml.
+link_kubectl_plugin() {
+    local target="$1" source="$2" bin dest
+    bin="$("$MISE" which "$source" 2>/dev/null || true)"
+    if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+        warn "cannot resolve ${source}; not linking ${target}"
+        return 0
+    fi
+    mkdir -p "$HOME/.local/bin"
+    dest="$HOME/.local/bin/${target}"
+    if [ "$(readlink -f "$dest" 2>/dev/null || true)" = "$(readlink -f "$bin")" ]; then
+        return 0
+    fi
+    ln -sf "$bin" "$dest"
+    log "linked ${target} -> ${source}"
+}
+
 log "Installing tools"
 # Upstream release downloads go through GitHub, which occasionally returns
 # 5xx/timeouts. Successfully installed tools are kept between attempts, so a
 # retry only re-fetches what is missing. Without this, one flaky download
 # aborts `chezmoi apply` (and so `chezmoi update`) with the rest of the hooks
 # unrun.
+#
+# --locked makes the committed mise.lock authoritative: an artifact whose
+# digest is not in the lockfile fails instead of being fetched and trusted.
+LOCKFILE="$HOME/.config/mise/mise.lock"
+install_args=(--yes)
+if [ -f "$LOCKFILE" ]; then
+    install_args+=(--locked)
+else
+    warn "no mise.lock at ${LOCKFILE}; installing without --locked"
+fi
 install_attempts=3
 attempt=1
-until "$MISE" install --yes; do
+until "$MISE" install "${install_args[@]}"; do
     if [ "$attempt" -ge "$install_attempts" ]; then
         warn "mise install failed after ${install_attempts} attempts; re-run 'chezmoi apply' or './update.sh'"
         exit 1
@@ -96,6 +169,12 @@ case "$INSTALL_MODE" in
         exit 1
         ;;
 esac
+
+{{- with .mise.kubectl_plugin_links }}
+for pair in {{ range $target, $source := . }}{{ printf "%q " (printf "%s:%s" $target $source) }}{{ end }}; do
+    link_kubectl_plugin "${pair%%:*}" "${pair#*:}"
+done
+{{- end }}
 
 # Legacy copies installed by hand or by an old hook would now duplicate what
 # mise provides; point them out instead of silently removing user files.

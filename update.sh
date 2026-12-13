@@ -3,11 +3,12 @@
 #
 # Version policy: dev tools (go, neovim, kubectl, ...) are pinned in
 # .chezmoidata/software.yaml. Bump the pin and run `chezmoi apply` to change a
-# version; this script does not float them. It refreshes mise itself, applies
-# any "latest" pins, regenerates the lockfile, and updates the plugin managers.
+# version; this script does not float them. It applies any "latest" pins,
+# reports lockfile drift (the lock is committed, so relocking is an explicit
+# step), and updates the plugin managers.
 #
 # Usage:
-#   ./update.sh            # mise, plugins, lockfile
+#   ./update.sh            # mise tools, lockfile drift check, plugin managers
 #   ./update.sh --system   # also upgrade distro packages (apt/pacman)
 set -euo pipefail
 
@@ -59,7 +60,7 @@ run_step() {
 # Hooks are templates: chezmoi renders them (applying .chezmoidata/software.yaml)
 # before running. Render the same way here so update.sh executes exactly what
 # `chezmoi apply` would.
-# shellcheck disable=SC2317  # called indirectly through run_step "$@"
+# shellcheck disable=SC2317,SC2329  # called indirectly through run_step "$@"
 render_and_run() {
     local tmpl="$1" tmp rc
     tmp="$(mktemp)"
@@ -95,15 +96,24 @@ fi
 MISE_BIN="$(command -v mise 2>/dev/null || true)"
 [ -n "$MISE_BIN" ] || MISE_BIN="$HOME/.local/bin/mise"
 if [ -x "$MISE_BIN" ]; then
-    log "Updating mise itself"
-    run_step "mise self-update" "$MISE_BIN" self-update -y --no-plugins
+    # mise is pinned in software.yaml: the committed mise.lock is only
+    # reproducible under the version that generated it.
+    pinned_mise="$(sed -n 's/^  mise_version: "\(.*\)"/\1/p' \
+        "$REPO_DIR/.chezmoidata/software.yaml" | head -1)"
+    current_mise="$("$MISE_BIN" --version | awk '{print $1}')"
+    if [ -n "$pinned_mise" ] && [ "$current_mise" != "$pinned_mise" ]; then
+        warn "mise ${current_mise} != pinned ${pinned_mise}; the mise hook below installs the pinned version"
+    fi
     # Pins govern upgrades; this only moves tools declared as "latest".
     log "Upgrading mise tools"
     run_step "mise upgrade" "$MISE_BIN" upgrade --yes
-    log "Refreshing lockfile"
-    run_step "mise lock" "$MISE_BIN" lock --global
     # Re-run the apply hook so system tool symlinks/shim dirs follow the pins.
+    # It also installs the pinned mise, so the lock check below runs against it.
     run_step "mise apply" render_and_run "$SCRIPTS/run_after_05_mise.sh.tmpl"
+    # The lock is committed: relocking is an explicit step (`./lock.sh`), so
+    # only report drift here.
+    log "Checking committed lockfile"
+    run_step "lock check" "$REPO_DIR/lock.sh" --check
 else
     warn "mise not found; skipping toolchain updates"
 fi

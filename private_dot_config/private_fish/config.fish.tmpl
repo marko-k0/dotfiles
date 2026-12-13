@@ -47,13 +47,13 @@ end
 set -gx GOPATH $HOME/go
 {{- if $isRaspbian }}
 # fish_add_path not available in Fish < 3.2; set PATH explicitly
-for p in $GOPATH/bin $HOME/.krew/bin $HOME/.cargo/bin $HOME/.local/bin
+for p in $GOPATH/bin $HOME/.cargo/bin $HOME/.local/bin
     if test -d $p; and not contains $p $PATH
         set -gx PATH $p $PATH
     end
 end
 {{- else }}
-fish_add_path $GOPATH/bin $HOME/.krew/bin $HOME/.cargo/bin
+fish_add_path $GOPATH/bin $HOME/.cargo/bin
 {{- end }}
 
 test -f ~/.config/fish/secrets.fish; and source ~/.config/fish/secrets.fish
