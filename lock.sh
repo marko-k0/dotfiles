@@ -27,14 +27,25 @@ esac
 pinned="$(sed -n 's/^  mise_version: "\(.*\)"/\1/p' "$DATA" | head -1)"
 [ -n "$pinned" ] || { echo "ERROR: mise_version not found in $DATA" >&2; exit 1; }
 
-MISE_BIN="$(command -v mise 2>/dev/null || true)"
-[ -n "$MISE_BIN" ] || MISE_BIN="$HOME/.local/bin/mise"
-[ -x "$MISE_BIN" ] || { echo "ERROR: mise not found" >&2; exit 1; }
+# Pick a mise that matches the pin, wherever it is: an older copy earlier on
+# PATH must not shadow the one the mise hook installed in ~/.local/bin.
+mise_version() { "$1" --version 2>/dev/null | awk '{print $1}'; }
 
-current="$("$MISE_BIN" --version | awk '{print $1}')"
-if [ "$current" != "$pinned" ]; then
-    echo "ERROR: mise ${current} != pinned ${pinned}" >&2
-    echo "       install the pinned version (init.sh does this) before locking" >&2
+MISE_BIN=""
+tried=""
+for candidate in "$(command -v mise 2>/dev/null || true)" "$HOME/.local/bin/mise"; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] || continue
+    version="$(mise_version "$candidate")"
+    tried="${tried} ${candidate} (${version:-unknown})"
+    if [ "$version" = "$pinned" ]; then
+        MISE_BIN="$candidate"
+        break
+    fi
+done
+
+if [ -z "$MISE_BIN" ]; then
+    echo "ERROR: no mise ${pinned} found; tried:${tried:- none}" >&2
+    echo "       run 'chezmoi apply' (the mise hook installs the pinned version)" >&2
     exit 1
 fi
 
