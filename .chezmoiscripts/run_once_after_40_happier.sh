@@ -23,5 +23,14 @@ esac
 if command -v happier >/dev/null 2>&1; then
     log "happier already installed"
 else
-    HAPPIER_NONINTERACTIVE=1 curl -fsSL https://happier.dev/install | bash
+    # Same reason as the Claude hook: fetch to a file so a failed download is
+    # an error instead of an empty `bash` invocation.
+    tmp="$(mktemp)"
+    trap 'rm -f "$tmp"' EXIT
+    if curl -fsSL --max-time 120 -o "$tmp" https://happier.dev/install && [ -s "$tmp" ]; then
+        HAPPIER_NONINTERACTIVE=1 bash "$tmp"
+    else
+        echo "ERROR: [happier] could not download the installer" >&2
+        exit 1
+    fi
 fi

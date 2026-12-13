@@ -11,19 +11,46 @@ on:
 
 env:
   TESTER_HOME: /home/tester
+  # Pinned: the committed mise.lock is only reproducible with the mise version
+  # that generated it (mise bundles an aqua-registry snapshot).
+  MISE_VERSION: "2026.12.7"
+
+# Least privilege: these jobs only read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Install shellcheck and fish
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install mise (pinned)
+        # software.yaml pins mise because the committed mise.lock is only
+        # reproducible under the version that generated it (mise bundles an
+        # aqua-registry snapshot).
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp)"
+          curl -fsSL --max-time 60 -o "$tmp" https://mise.run
+          [ -s "$tmp" ] || { echo "ERROR: empty mise installer" >&2; exit 1; }
+          MISE_VERSION="$MISE_VERSION" sh "$tmp"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install fish
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y shellcheck fish
+          sudo apt-get install -y fish
       - name: shellcheck all scripts
-        # -x: follow the source=/etc/os-release directives in the scripts
-        run: shellcheck -x init.sh update.sh .chezmoiscripts/*.sh .github/test/*.sh
+        # -x: follow the source=/etc/os-release directives in the scripts.
+        # mise x, not apt: apt's shellcheck is 0.9 and would not report the
+        # checks the pinned 0.12 does, so local and CI would disagree.
+        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and
@@ -67,6 +94,7 @@ jobs:
           fi
           shellcheck -x /tmp/rendered/*.sh
       - name: Render mise config, validate TOML, assert one owner per tool
+        shell: bash   # -o pipefail for the sed pipelines below
         run: |
           chezmoi execute-template --source . \
             < private_dot_config/mise/config.toml.tmpl > /tmp/mise.toml
@@ -85,6 +113,29 @@ jobs:
             done
           done
           echo "one owner per tool: OK"
+
+      - name: mise.lock is current and reproducible
+        # A version bump is supposed to change the lock. A digest change for an
+        # unchanged version means an upstream artifact was republished, which
+        # is exactly the event this gate exists to surface.
+        run: |
+          set -euo pipefail
+          test "$(mise --version | awk '{print $1}')" = "$MISE_VERSION"
+          ./lock.sh --check
+
+      - name: Security checks (versions pinned, installed via mise)
+        run: |
+          # Two accepted findings, ignored by message:
+          #  - "is pinned by a tag": the Arch image is deliberately rolling;
+          #    pinning its digest would defeat the upstream-breakage test.
+          #  - "is run by sh without a checksum": bootstrap installers
+          #    (chezmoi/mise) have no published signature; documented in
+          #    README > Security.
+          mise x jactionlint@2.7.1 -- jactionlint \
+            --ignore 'is pinned by a tag|is run by sh without a checksum'
+          mise x zizmor@1.33.1 -- zizmor .github/workflows
+          mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git \
+            --redact --config .gitleaks.toml
       - name: Render fish config for each distro branch and parse-check
         run: |
           # Default (this runner): Ubuntu branch
@@ -98,9 +149,12 @@ jobs:
             < private_dot_config/private_fish/config.fish.tmpl > /tmp/render-raspbian.fish
           fish -n /tmp/render-raspbian.fish
           # Raspbian branch must NOT contain non-Raspbian extras
-          ! grep -q kubectl /tmp/render-raspbian.fish
-          ! grep -q direnv /tmp/render-raspbian.fish
-          ! grep -q pnpm /tmp/render-raspbian.fish
+          for needle in kubectl direnv pnpm; do
+            if grep -q "$needle" /tmp/render-raspbian.fish; then
+              echo "ERROR: Raspbian render must not contain ${needle}" >&2
+              exit 1
+            fi
+          done
       - name: Render .chezmoiignore for both branches
         run: |
           chezmoi execute-template < .chezmoiignore > /tmp/ignore-ubuntu
@@ -123,8 +177,11 @@ jobs:
 
   ubuntu-2404:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
       - name: End-to-end test in an ubuntu:24.04 container
         run: |
           docker run --rm --network host -e DOTFILES_CI=1 \
@@ -133,8 +190,11 @@ jobs:
 
   archlinux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
       - name: End-to-end test in an archlinux container
         run: |
           docker run --rm --network host -e DOTFILES_CI=1 \

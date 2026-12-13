@@ -1,0 +1,7 @@
+# shellcheck 0.12 warns (SC2337) about `cmd | grep -q` under `set -o pipefail`:
+# grep can exit before the producer finishes writing, the producer then dies of
+# SIGPIPE, and pipefail turns 141 into a spurious failure. Every such site in
+# this repo pipes a bounded printf/output well under the 64K pipe buffer, where
+# the producer always finishes first, so the race cannot fire. Disable it here
+# once rather than rewriting each assertion into a herestring.
+disable=SC2337
