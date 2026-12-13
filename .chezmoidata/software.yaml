@@ -13,6 +13,30 @@
 # Everything else that ships release binaries belongs under mise:.
 
 mise:
+  # mise itself is pinned: the committed mise.lock is only reproducible if the
+  # same mise version (and therefore the same bundled aqua-registry snapshot)
+  # generates it. init.sh, the mise hook and CI all read this value.
+  mise_version: "2026.12.7"
+
+  # Verification switches, explicit so a future mise default cannot weaken
+  # them silently. mise implements these itself (no cosign binary needed).
+  settings:
+    aqua:
+      cosign: true
+      github_attestations: true
+      minisign: true
+      slsa: true
+
+  # kubectl resolves `kubectl foo-bar` to kubectl-foo_bar only (no dash
+  # fallback), so a plugin whose shipped binary has another name needs a link.
+  # krew did this for us; these links reproduce it after each install.
+  # Not needed: tree/foreach (already kubectl-<name>), edit-secret (ships
+  # kubectl-edit_secret), view-secret (the aqua recipe adds kubectl-view_secret).
+  kubectl_plugin_links:
+    kubectl-ctx: kubectx
+    kubectl-ns: kubens
+    kubectl-df_pv: df-pv
+
   # How mise-managed tools are exposed. One-line switch:
   #   user    -> all tools live in ~/.local/share/mise, reached via shims only
   #   hybrid  -> tools named in global_tools are ALSO symlinked as real
@@ -42,7 +66,10 @@ mise:
   tools:
     go: "1.27.4"
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
-    neovim: "0.12.6"
+    # same bytes and digests as the default vfox backend either way; aqua is
+    # simply the backend the rest of this toolchain uses, and the only one the
+    # [settings.aqua] signature checks can apply to.
+    "aqua:neovim/neovim": "0.12.6"
     fzf: "0.75.0"
     kubectl: "1.37.2"
     kind: "0.33.0"
@@ -66,7 +93,35 @@ mise:
     "aqua:go-delve/delve": "1.27.2"    # provides `dlv`
     golangci-lint: "2.15.0"
     kubens: "0.11.0"                   # kubectx above ships kubectx only
-    krew: "0.5.0"
+    # --- kubectl plugins (krew removed) ------------------------------------
+    "aqua:ahmetb/kubectl-tree": "0.6.0"
+    "aqua:elsesiy/kubectl-view-secret": "0.17.0"
+    # github: backend, digest-pinned: these repos publish no cosign/attestation
+    # and (for edit-secret) no aqua recipe. asset_pattern uses a wildcard so a
+    # version bump only touches the version line (and the digest).
+    "github:yashbhutwala/kubectl-df-pv":
+      version: "0.5.0"
+      checksum: "sha256:6783abeb2d38870e3992b7e88fd62c85e9a7ec022ff5101477c7f38dea8beefe"
+      asset_pattern: "kubectl-df-pv_*linux_amd64.tar.gz"
+    "github:ahmetb/kubectl-foreach":
+      version: "0.3.0"
+      checksum: "sha256:34cd3dad24738d2c70f792be17c2731e4b46fe6a03209a42a08446d0c60d7ea1"
+      asset_pattern: "kubectl-foreach_*linux_amd64.tar.gz"
+    "github:BardiaYaghmaie/kubectl-edit-secret":
+      version: "0.2.0"
+      checksum: "sha256:afb34487ef0e6cb7e71cde693c2cd03bd5f967de79103bbc4bd152ee0bd77dc9"
+      asset_pattern: "kubectl-edit-secret_linux_amd64.tar.gz"
+    # --- verification / security tooling -----------------------------------
+    cosign: "3.1.6"
+    gitleaks: "8.30.1"
+    jactionlint: "2.7.1"              # maintained actionlint fork (mise deprecates actionlint)
+    zizmor: "1.33.1"
+    shellcheck: "0.12.0"
+    shfmt: "3.15.0"
+    vale: "3.31.0"                   # prose linter, previously installed by hand
+    # gopls is deliberately NOT pinned: no aqua recipe, and the go backend
+    # builds from source (a module fetch that can fail behind a proxy).
+    # Neovim's Mason installs gopls; remove any hand-built ~/go/bin/gopls.
     # Tier 2
     pluto: "5.24.5"
     kubeconform: "0.8.0"
