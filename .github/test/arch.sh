@@ -278,8 +278,21 @@ su tester -c "fish -c 'mise --version'" | grep -F "$pinned_mise" >/dev/null || {
     echo "ERROR: mise is not the pinned ${pinned_mise}" >&2
     exit 1
 }
-# See ubuntu.sh: duplicate listings make `kubectl plugin list` exit 1.
-plugins="$(su tester -c "fish -c 'kubectl plugin list 2>/dev/null || true'")"
+# See ubuntu.sh: no duplicate-plugin warnings, and no unreadable home directories.
+plugin_out="$(su tester -c "fish -c 'kubectl plugin list 2>&1' || true")"
+case "$plugin_out" in
+    *warning:*)
+        echo "ERROR: kubectl plugin list reported duplicate plugins:" >&2
+        printf '%s\n' "$plugin_out" >&2
+        exit 1
+        ;;
+esac
+if printf '%s\n' "$plugin_out" | grep -E 'Unable to read directory "/(home|root)/' >/dev/null; then
+    echo "ERROR: kubectl plugin list reported an unreadable home directory:" >&2
+    printf '%s\n' "$plugin_out" >&2
+    exit 1
+fi
+plugins="$plugin_out"
 [ -n "$plugins" ] || { echo "ERROR: kubectl plugin list returned nothing" >&2; exit 1; }
 for p in kubectl-ctx kubectl-ns kubectl-tree kubectl-view_secret kubectl-df_pv kubectl-foreach kubectl-edit_secret; do
     printf '%s\n' "$plugins" | grep -q "/${p}$" || {

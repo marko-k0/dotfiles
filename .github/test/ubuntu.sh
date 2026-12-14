@@ -304,10 +304,26 @@ su tester -c "fish -c 'mise --version'" | grep -F "$pinned_mise" >/dev/null || {
     echo "ERROR: mise is not the pinned ${pinned_mise}" >&2
     exit 1
 }
-# `kubectl plugin list` exits 1 when it finds duplicate/masked plugins, and
-# mise puts every install dir *and* the shims dir on PATH, so the same plugin
-# legitimately appears twice. Keep the names, ignore the exit code.
-plugins="$(su tester -c "fish -c 'kubectl plugin list 2>/dev/null || true'")"
+# `kubectl plugin list` writes a "warning:" line for every plugin it sees twice
+# (mise puts both the install dir and the shims dir on PATH) and reports PATH
+# directories it cannot read. The shims exclusions exist precisely to prevent
+# that, so fail when either reappears. The exit code alone is not asserted:
+# the base image's login PATH references /snap/bin, which does not exist in a
+# container and is not ours to fix. Unreadable dirs under a home directory are.
+plugin_out="$(su tester -c "fish -c 'kubectl plugin list 2>&1' || true")"
+case "$plugin_out" in
+    *warning:*)
+        echo "ERROR: kubectl plugin list reported duplicate plugins:" >&2
+        printf '%s\n' "$plugin_out" >&2
+        exit 1
+        ;;
+esac
+if printf '%s\n' "$plugin_out" | grep -E 'Unable to read directory "/(home|root)/' >/dev/null; then
+    echo "ERROR: kubectl plugin list reported an unreadable home directory:" >&2
+    printf '%s\n' "$plugin_out" >&2
+    exit 1
+fi
+plugins="$plugin_out"
 [ -n "$plugins" ] || { echo "ERROR: kubectl plugin list returned nothing" >&2; exit 1; }
 for p in kubectl-ctx kubectl-ns kubectl-tree kubectl-view_secret kubectl-df_pv kubectl-foreach kubectl-edit_secret; do
     printf '%s\n' "$plugins" | grep -q "/${p}$" || {
