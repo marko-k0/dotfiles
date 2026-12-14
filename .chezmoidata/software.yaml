@@ -26,6 +26,18 @@ mise:
       github_attestations: true
       minisign: true
       slsa: true
+    # mise gives every launched tool the tool's install dir *and* the shims dir
+    # on PATH, so kubectl sees each plugin twice and `kubectl plugin list`
+    # reports "overshadowed by a similarly named plugin" and exits 1.
+    # Excluding the plugin shims leaves one provider per plugin: the real
+    # binary in its install dir, which is what would have run anyway.
+    shims:
+      exclude:
+        - kubectl-tree
+        - kubectl-foreach
+        - kubectl-edit_secret
+        - kubectl-view-secret
+        - kubectl-view_secret
 
   # kubectl resolves `kubectl foo-bar` to kubectl-foo_bar only (no dash
   # fallback), so a plugin whose shipped binary has another name needs a link.
