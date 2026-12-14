@@ -74,16 +74,14 @@ test -f ~/.config/fish/secrets.fish; and source ~/.config/fish/secrets.fish
 
 # pnpm
 set -gx PNPM_HOME "$HOME/.local/share/pnpm"
-if not string match -q -- $PNPM_HOME $PATH
+# Only on PATH once pnpm has created it: a dead entry makes programs that scan
+# PATH report an unreadable directory.
+if test -d $PNPM_HOME; and not string match -q -- $PNPM_HOME $PATH
   set -gx PATH "$PNPM_HOME" $PATH
 end
 # pnpm end
 
 direnv hook fish | source
-
-# Added by LM Studio CLI (lms)
-set -gx PATH $PATH $HOME/.lmstudio/bin
-# End of LM Studio CLI section
 
 # Generated for envman. Do not edit.
 test -s ~/.config/envman/load.fish; and source ~/.config/envman/load.fish

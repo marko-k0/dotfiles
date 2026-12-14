@@ -19,11 +19,15 @@
 {{- end }}
 {{- end }}
 {{- with .mise.settings }}
-{{ "" }}
 {{- range $section, $values := . }}
+{{ "" }}
 [settings.{{ $section }}]
 {{- range $key, $value := $values }}
+{{- if kindIs "slice" $value }}
+{{ $key }} = [{{ range $i, $v := $value }}{{ if $i }}, {{ end }}{{ printf "%q" $v }}{{ end }}]
+{{- else }}
 {{ $key }} = {{ $value }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

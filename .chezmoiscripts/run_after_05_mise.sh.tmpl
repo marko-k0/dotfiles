@@ -87,7 +87,12 @@ link_tool() {
         warn "cannot resolve install dir for ${tool}; not linked globally"
         return 0
     fi
-    if [ -d "$dir/bin" ]; then src="$dir/bin"; else src="$dir"; fi
+    # The go toolchain unpacks into <install>/go/bin, while <install>/bin is the
+    # GOBIN output dir (see ensure_go_bin_dir).
+    if [ -d "$dir/go/bin" ]; then src="$dir/go/bin"
+    elif [ -d "$dir/bin" ]; then src="$dir/bin"
+    else src="$dir"
+    fi
     for file in "$src"/*; do
         if [ ! -f "$file" ] || [ ! -x "$file" ]; then
             continue
@@ -123,6 +128,20 @@ link_kubectl_plugin() {
     log "linked ${target} -> ${source}"
 }
 
+# mise sets GOBIN=<install>/bin for the core:go backend and puts that dir on
+# PATH, but never creates it: the toolchain unpacks into <install>/go/bin
+# instead. Until something runs `go install`, programs that scan PATH (kubectl
+# plugin list, for one) warn about the unreadable dir. Create it empty, which is
+# what GOBIN is for.
+ensure_go_bin_dir() {
+    local root
+    root="$("$MISE" where go 2>/dev/null || true)"
+    if [ -z "$root" ] || [ ! -d "$root/go/bin" ] || [ -d "$root/bin" ]; then
+        return 0
+    fi
+    mkdir -p "$root/bin"
+}
+
 log "Installing tools"
 # Upstream release downloads go through GitHub, which occasionally returns
 # 5xx/timeouts. Successfully installed tools are kept between attempts, so a
@@ -150,6 +169,9 @@ until "$MISE" install "${install_args[@]}"; do
     attempt=$((attempt + 1))
     sleep 5
 done
+
+# Must run before link_tool, which links go/gofmt out of that directory.
+ensure_go_bin_dir
 
 case "$INSTALL_MODE" in
     user)
