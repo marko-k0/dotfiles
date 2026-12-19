@@ -12,7 +12,7 @@ bash init.sh
 
 That's the only entry point, for every supported distro (Ubuntu 24.04, Arch,
 Raspbian). `init.sh` installs curl (if missing) and a **pinned** chezmoi
-(`CHEZMOI_VERSION` in `init.sh`, currently `v2.75.0`, the first release where
+(`CHEZMOI_VERSION` at the top of `init.sh`; the pin is the first release where
 post-quantum age keys are the default), points chezmoi at the checkout, and runs
 `chezmoi apply`. An older chezmoi is upgraded in place, so re-running `init.sh`
 (or `./update.sh`, which also checks the pin) is how an existing machine gets a
@@ -580,9 +580,10 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
 **Known limits, stated rather than hidden:**
 
 - **Bootstrap installers run unpinned scripts.** The chezmoi installer fetch is
-  the one exception to pinning: the *binary* is version-pinned (`-t v2.75.0`),
-  but the `get.chezmoi.io` script that downloads it is fetched over TLS and
-  executed, and it publishes no signature. The mise installer is the same story.
+  the one exception to pinning: the *binary* is version-pinned (`-t
+  "$CHEZMOI_VERSION"`), but the `get.chezmoi.io` script that downloads it is
+  fetched over TLS and executed, and it publishes no signature. The mise
+  installer is the same story.
   Both are fetched to a file with a non-empty check and retried, which catches
   truncation but not a compromised upstream. `jactionlint` reports this as
   `unverified-download`, and CI ignores it by message.
@@ -609,7 +610,7 @@ rm -f ~/go/bin/gopls /usr/local/bin/protoc
 
 ### Encrypted secrets (age, post-quantum)
 
-chezmoi is pinned to `v2.75.0` because that is the first release whose age
+chezmoi's pin (`CHEZMOI_VERSION` in `init.sh`) is the first release whose age
 encryption uses **post-quantum hybrid keys (ML-KEM-768 + X25519) by default**:
 `chezmoi age-keygen` emits an `AGE-SECRET-KEY-PQ-1...` identity and an
 `age1pq1...` recipient, and `chezmoi add --encrypt` produces

@@ -16,6 +16,9 @@ mise:
   # mise itself is pinned: the committed mise.lock is only reproducible if the
   # same mise version (and therefore the same bundled aqua-registry snapshot)
   # generates it. init.sh, the mise hook and CI all read this value.
+  #
+  # chezmoi is the one pin NOT here: it is a bootstrap input (CHEZMOI_VERSION in
+  # init.sh), because chezmoi has to exist before any data file can be read.
   mise_version: "2026.12.7"
 
   # Verification switches, explicit so a future mise default cannot weaken
