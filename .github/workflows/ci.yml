@@ -54,14 +54,21 @@ jobs:
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and
-        # the GitHub release it redirects to occasionally return 5xx.
+        # the GitHub release it redirects to occasionally return 5xx. The
+        # version comes from init.sh, so CI renders templates with the same
+        # chezmoi a fresh machine gets (and not with whatever "latest" is).
         run: |
           set -euo pipefail
+          CHEZMOI_VERSION="$(sed -n 's/^CHEZMOI_VERSION="\(.*\)"/\1/p' init.sh)"
+          if [ -z "$CHEZMOI_VERSION" ]; then
+            echo "ERROR: no CHEZMOI_VERSION pin found in init.sh" >&2
+            exit 1
+          fi
           install_chezmoi() {
             local tmp rc=0
             tmp="$(mktemp)"
             if curl -fsSL --max-time 60 -o "$tmp" https://get.chezmoi.io && [ -s "$tmp" ]; then
-              sh "$tmp" -b "$HOME/.local/bin" || rc=$?
+              sh "$tmp" -b "$HOME/.local/bin" -t "$CHEZMOI_VERSION" || rc=$?
             else
               rc=1
             fi
@@ -80,6 +87,16 @@ jobs:
             sleep 5
           done
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          # The pin exists for post-quantum age support: assert it can create an
+          # age1pq1 recipient, not just decrypt one. (The e2e jobs separately
+          # assert that init.sh installed exactly the pinned version.)
+          got="$("$HOME/.local/bin/chezmoi" --version | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p')"
+          k="$(mktemp)"
+          "$HOME/.local/bin/chezmoi" age-keygen -o "$k" >/dev/null 2>&1
+          grep -q 'age1pq1' "$k" || {
+            echo "ERROR: chezmoi ${got} does not create post-quantum age keys" >&2; exit 1; }
+          rm -f "$k"
+          echo "chezmoi ${got} (PQ age keygen ok)"
       - name: shellcheck rendered hook templates
         # Hooks are templates (.sh.tmpl): render them with the real data file,
         # then lint the output. --source . is required for .chezmoidata.
