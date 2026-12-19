@@ -60,6 +60,18 @@ check_core_binaries() {
     test -f "$TEST_HOME/.tmux.conf"
     test -f "$TEST_HOME/.ssh/rc"        # agent-forwarding helper deployed
     test -f "$TEST_HOME/.local/bin/chezmoi"
+    # chezmoi is pinned in init.sh (v2.75.0+ can *create* post-quantum age
+    # recipients, not just read them). Assert the pin actually installed, so a
+    # change to the installer flags cannot silently fall back to "latest".
+    local chezmoi_pin chezmoi_got
+    chezmoi_pin="$(sed -n 's/^CHEZMOI_VERSION="\(.*\)"/\1/p' "$REPO/init.sh")"
+    chezmoi_got="$("$TEST_HOME/.local/bin/chezmoi" --version \
+        | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p')"
+    if [ -z "$chezmoi_pin" ] || [ "$chezmoi_got" != "$chezmoi_pin" ]; then
+        echo "ERROR: chezmoi '${chezmoi_got}' != pinned '${chezmoi_pin}' in init.sh" >&2
+        exit 1
+    fi
+    echo "chezmoi ${chezmoi_got} matches the init.sh pin"
 }
 
 # Clipboard over ssh/mosh: tmux only emits OSC 52 when the outer terminfo has an

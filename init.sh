@@ -22,6 +22,13 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 # --- chezmoi ----------------------------------------------------------------
+# Pinned rather than "latest": v2.75.0 is the first release where age encryption
+# uses post-quantum hybrid keys (ML-KEM-768 + X25519) by DEFAULT, i.e. the first
+# version that can *create* age1pq1... recipients as well as read them. Pinning
+# also keeps encryption behaviour identical across machines. Bump this line to
+# upgrade; a machine already on the pin skips the download entirely.
+CHEZMOI_VERSION="v2.75.0"
+
 # Download the installer to a file first: `sh -c "$(curl ...)"` exits 0 on an
 # empty download, so a failed fetch would look like success. get.chezmoi.io and
 # the GitHub release it redirects to occasionally return 5xx, hence the retries.
@@ -29,7 +36,7 @@ install_chezmoi() {
     local tmp rc=0
     tmp="$(mktemp)"
     if curl -fsSL --max-time 60 -o "$tmp" https://get.chezmoi.io && [ -s "$tmp" ]; then
-        sh "$tmp" -b "$HOME/.local/bin" || rc=$?
+        sh "$tmp" -b "$HOME/.local/bin" -t "$CHEZMOI_VERSION" || rc=$?
     else
         rc=1
     fi
@@ -37,20 +44,39 @@ install_chezmoi() {
     return "$rc"
 }
 
-if command -v chezmoi >/dev/null 2>&1; then
-    echo "==> chezmoi already installed: $(chezmoi --version | head -1)"
+# `chezmoi --version` prints "chezmoi version v2.75.0, commit ..., built at ...".
+# sed/awk instead of `| head -1` so a closed pipe cannot turn into SIGPIPE (141)
+# under `set -o pipefail` on a closed stdout.
+installed_chezmoi_version() {
+    chezmoi --version 2>/dev/null | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p'
+}
+
+installed="$(installed_chezmoi_version || true)"
+if [ "$installed" = "$CHEZMOI_VERSION" ]; then
+    echo "==> chezmoi ${installed} already installed"
 else
-    echo "==> Installing chezmoi..."
+    if [ -n "$installed" ]; then
+        echo "==> Upgrading chezmoi ${installed} -> ${CHEZMOI_VERSION}..."
+    else
+        echo "==> Installing chezmoi ${CHEZMOI_VERSION}..."
+    fi
     for attempt in 1 2 3; do
         if install_chezmoi; then
             break
         fi
         if [ "$attempt" -eq 3 ]; then
-            echo "ERROR: could not install chezmoi after 3 attempts" >&2
-            exit 1
+            if [ -n "$installed" ]; then
+                echo "ERROR: could not upgrade chezmoi after 3 attempts" >&2
+                echo "       continuing with ${installed}; encrypted targets may not apply" >&2
+            else
+                echo "ERROR: could not install chezmoi after 3 attempts" >&2
+                exit 1
+            fi
         fi
-        echo "    download failed (attempt ${attempt}/3), retrying in 5s" >&2
-        sleep 5
+        if [ "$attempt" -lt 3 ]; then
+            echo "    download failed (attempt ${attempt}/3), retrying in 5s" >&2
+            sleep 5
+        fi
     done
 fi
 export PATH="$HOME/.local/bin:$PATH"
@@ -58,6 +84,13 @@ command -v chezmoi >/dev/null 2>&1 || {
     echo "ERROR: chezmoi is not on PATH after installation" >&2
     exit 1
 }
+# Whatever happened above, say so if we are not on the pin: an older chezmoi
+# cannot create post-quantum recipients (encrypted_*.age targets then fail).
+actual_version="$(installed_chezmoi_version || true)"
+if [ "$actual_version" != "$CHEZMOI_VERSION" ]; then
+    echo "WARNING: chezmoi ${actual_version:-unknown} != pinned ${CHEZMOI_VERSION}" >&2
+    echo "         PQ age keys (age1pq1...) need ${CHEZMOI_VERSION} or newer" >&2
+fi
 
 # --- Point chezmoi at this checkout (supports worktrees) --------------------
 # Only the sourceDir key is replaced: other settings in an existing

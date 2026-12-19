@@ -75,6 +75,49 @@ render_and_run() {
     return "$rc"
 }
 
+# chezmoi is pinned in init.sh rather than software.yaml: it has to exist before
+# chezmoi can read any data file. Without this step a machine provisioned before
+# a pin bump keeps its old binary forever, because `chezmoi update` pulls the
+# repo but never re-runs init.sh -- and an older chezmoi cannot *create*
+# post-quantum age recipients (age1pq1...), it can only read them.
+# shellcheck disable=SC2317,SC2329  # called indirectly through run_step "$@"
+refresh_chezmoi() {
+    local pin installed attempt tmp rc
+    pin="$(sed -n 's/^CHEZMOI_VERSION="\(.*\)"/\1/p' "$REPO_DIR/init.sh")"
+    if [ -z "$pin" ]; then
+        warn "no CHEZMOI_VERSION pin found in init.sh; not touching chezmoi"
+        return 0
+    fi
+    installed="$(chezmoi --version 2>/dev/null \
+        | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p')"
+    if [ "$installed" = "$pin" ]; then
+        log "chezmoi ${installed} is at the pin"
+        return 0
+    fi
+    log "Upgrading chezmoi ${installed:-unknown} -> ${pin}"
+    # Same retry shape as init.sh: get.chezmoi.io and the GitHub release it
+    # redirects to return 5xx often enough to matter, and an empty download
+    # piped straight into `sh` would exit 0.
+    for attempt in 1 2 3; do
+        tmp="$(mktemp)"
+        rc=0
+        if curl -fsSL --max-time 60 -o "$tmp" https://get.chezmoi.io && [ -s "$tmp" ]; then
+            sh "$tmp" -b "$HOME/.local/bin" -t "$pin" || rc=$?
+        else
+            rc=1
+        fi
+        rm -f "$tmp"
+        if [ "$rc" -eq 0 ]; then
+            return 0
+        fi
+        if [ "$attempt" -lt 3 ]; then
+            warn "chezmoi download failed (attempt ${attempt}/3), retrying in 5s"
+            sleep 5
+        fi
+    done
+    return 1
+}
+
 # ---------------------------------------------------------------------------
 # Distro packages (opt-in: this is the one step that upgrades the whole system)
 # ---------------------------------------------------------------------------
@@ -88,6 +131,16 @@ if $SYSTEM; then
     else
         warn "no supported package manager (apt-get/pacman)"
     fi
+fi
+
+# ---------------------------------------------------------------------------
+# chezmoi itself (pinned in init.sh; see refresh_chezmoi above)
+# ---------------------------------------------------------------------------
+if command -v chezmoi >/dev/null 2>&1; then
+    log "Checking chezmoi version"
+    run_step "chezmoi" refresh_chezmoi
+else
+    warn "chezmoi not found; skipping its version check"
 fi
 
 # ---------------------------------------------------------------------------

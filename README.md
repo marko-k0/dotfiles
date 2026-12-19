@@ -11,8 +11,12 @@ bash init.sh
 ```
 
 That's the only entry point, for every supported distro (Ubuntu 24.04, Arch,
-Raspbian). `init.sh` installs curl (if missing) and chezmoi, points chezmoi at
-the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
+Raspbian). `init.sh` installs curl (if missing) and a **pinned** chezmoi
+(`CHEZMOI_VERSION` in `init.sh`, currently `v2.75.0`, the first release where
+post-quantum age keys are the default), points chezmoi at the checkout, and runs
+`chezmoi apply`. An older chezmoi is upgraded in place, so re-running `init.sh`
+(or `./update.sh`, which also checks the pin) is how an existing machine gets a
+newer one. Everything else happens inside chezmoi:
 
 - `run_once_before_*` scripts run **before** dotfiles are written (distro
   packages, Neovim migration cleanup)
@@ -575,12 +579,13 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
 
 **Known limits, stated rather than hidden:**
 
-- **Bootstrap installers are unverified.** `init.sh` (chezmoi) and the mise hook
-  download official install scripts over TLS and run them. Neither publishes a
-  signature for that script, so pinning a digest in the repo would break on every
-  upstream release. They are fetched to a file with a non-empty check and retried,
-  which catches truncation but not a compromised upstream. `jactionlint`
-  reports this as `unverified-download`, and CI ignores it by message.
+- **Bootstrap installers run unpinned scripts.** The chezmoi installer fetch is
+  the one exception to pinning: the *binary* is version-pinned (`-t v2.75.0`),
+  but the `get.chezmoi.io` script that downloads it is fetched over TLS and
+  executed, and it publishes no signature. The mise installer is the same story.
+  Both are fetched to a file with a non-empty check and retried, which catches
+  truncation but not a compromised upstream. `jactionlint` reports this as
+  `unverified-download`, and CI ignores it by message.
 - **`protoc` and `fortio`** have no checksum in their aqua recipe; their lock
   digests come from mise's metadata service rather than the publisher.
 - **`gopls` is not pinned.** mise has no aqua recipe for it and the `go:` backend
@@ -601,6 +606,38 @@ On each machine, remove hand-installed copies so nothing shadows a pinned tool:
 rm -f ~/.local/bin/{nvim,helm,k3d,kind,kubectl,oh-my-posh,uv,uvx,vale}
 rm -f ~/go/bin/gopls /usr/local/bin/protoc
 ```
+
+### Encrypted secrets (age, post-quantum)
+
+chezmoi is pinned to `v2.75.0` because that is the first release whose age
+encryption uses **post-quantum hybrid keys (ML-KEM-768 + X25519) by default**:
+`chezmoi age-keygen` emits an `AGE-SECRET-KEY-PQ-1...` identity and an
+`age1pq1...` recipient, and `chezmoi add --encrypt` produces
+`encrypted_<name>.age` in the source dir. Older builds (2.70.x) can read those
+files but refuse the recipient, so they cannot create them.
+
+Nothing in the repo is encrypted today. The shape if secrets are ever added:
+
+```toml
+# ~/.config/chezmoi/chezmoi.toml
+encryption = "age"
+[age]
+    identity = "~/.config/chezmoi/age/keys.txt"   # 0600, never in the source dir
+    recipient = "age1pq1..."                      # or a recipient file, one per machine
+```
+
+A missing identity aborts `apply` with exit 1, so gate the target instead of
+crashing. `.chezmoiignore` is a template, and its patterns match **target**
+paths, not the `encrypted_` source name:
+
+```
+{{ if not (stat "/home/USER/.config/chezmoi/age/keys.txt") }}secret.env
+{{ end }}
+```
+
+There is no `warn` template function, so emit the warning from a `run_after_*.sh`
+hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
+silently.
 
 ## Troubleshooting
 
