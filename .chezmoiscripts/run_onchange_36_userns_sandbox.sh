@@ -167,6 +167,7 @@ prev_value="$(cat "$RESTRICT_FILE")"
 prev_conf=""
 [ -f "$SYSCTL_CONF" ] && prev_conf="$(cat "$SYSCTL_CONF")"
 
+# shellcheck disable=SC2317,SC2329  # only referenced by the EXIT trap string below
 cleanup_fallback() {
     $SUDO sysctl -w "$SYSCTL_NAME=$prev_value" >/dev/null
     if [ -n "$prev_conf" ]; then
@@ -177,9 +178,10 @@ cleanup_fallback() {
 }
 
 # Any exit past this point happens with the LIVE setting at 0: restore state
-# no matter how we leave (failed probe, failed conf write, interrupt).
-# shellcheck disable=SC2329  # invoked from the EXIT trap below
-trap 'rc=$?; cleanup_fallback 2>/dev/null; warn "fallback rolled back (rc=$rc)"; exit $rc' EXIT
+# no matter how we leave (failed probe, failed conf write, interrupt). rc is
+# pre-assigned so shellcheck sees the assignment the trap reads.
+rc=0
+trap 'rc=$?; cleanup_fallback; warn "fallback rolled back (rc=$rc)"; exit $rc' EXIT
 
 if ! $SUDO sysctl -w "$SYSCTL_NAME=0" >/dev/null; then
     warn "cannot set $SYSCTL_NAME at runtime; giving up"

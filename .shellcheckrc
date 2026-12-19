@@ -5,6 +5,3 @@
 # the producer always finishes first, so the race cannot fire. Disable it here
 # once rather than rewriting each assertion into a herestring.
 disable=SC2337
-# run_onchange_36_userns_sandbox.sh: cleanup_fallback runs from an EXIT trap,
-# and rc is assigned inside the trap string; shellcheck cannot see either.
-disable=SC2329,SC2154
