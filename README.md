@@ -209,7 +209,35 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 - **Neovim** - LazyVim with the gruvbox-material theme, LSP, Copilot, codecompanion, DAP debugging
 - **Tmux** - Powerline status bar, vim-style navigation, clipboard integration
 - **Kitty** - Gruvbox Dark Soft theme, custom tab bar
+- **Unprivileged-userns sandbox support** - bubblewrap works under Ubuntu's AppArmor userns restriction, for sandboxed agents (`omnigent` `linux_bwrap`, `ai-jail`); see [Unprivileged userns / bwrap](#unprivileged-userns--bwrap)
 - **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`)
+
+### Unprivileged userns / bwrap
+
+Ubuntu 24.04+ ships `kernel.apparmor_restrict_unprivileged_userns=1`, under
+which `bwrap` fails with `setting up uid map: Permission denied`. That breaks
+sandboxed agents that delegate to bubblewrap (`omnigent` `os_env.sandbox:
+linux_bwrap`, `ai-jail`).
+
+`.chezmoiscripts/run_onchange_36_userns_sandbox.sh` fixes this without
+globally weakening AppArmor: it installs the distro's reference
+`bwrap-userns-restrict` profile (from the `apparmor-profiles` package,
+`bubblewrap` and `apparmor-profiles` are in `packages.debian`) and reloads it,
+preferring an already-present profile if one exists. The restriction stays
+enabled; `unshare --user --map-root-user` outside AppArmor still fails. Only
+if the functional probe (`bwrap --ro-bind / / --dev /dev true`) still fails
+does the hook fall back to `kernel.apparmor_restrict_unprivileged_userns=0`
+in `/etc/sysctl.d/90-allow-userns.conf`, logging that loudly.
+
+Verify:
+
+```bash
+bwrap --ro-bind / / --dev /dev true && echo bwrap-ok
+sysctl kernel.apparmor_restrict_unprivileged_userns   # stays 1
+sudo aa-status | grep bwrap                           # profile loaded
+# hook is idempotent; second run only logs a no-op:
+sudo bash .chezmoiscripts/run_onchange_36_userns_sandbox.sh
+```
 
 ### Neovim plugins
 
