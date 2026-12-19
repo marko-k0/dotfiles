@@ -103,11 +103,11 @@ jobs:
         run: |
           set -euo pipefail
           grep -q '\[warp\] not enabled on this machine' \
-            /tmp/rendered/run_once_before_15_warp_proxy.sh || {
+            /tmp/rendered/run_after_15_warp_proxy.sh || {
             echo "ERROR: warp hook does not skip without its data key" >&2; exit 1; }
           printf '{"warp_proxy":true}' > /tmp/ovr-warp.json
           chezmoi execute-template --source . --override-data-file /tmp/ovr-warp.json \
-            < .chezmoiscripts/run_once_before_15_warp_proxy.sh.tmpl > /tmp/warp-enabled.sh
+            < .chezmoiscripts/run_after_15_warp_proxy.sh.tmpl > /tmp/warp-enabled.sh
           if grep -q '{{' /tmp/warp-enabled.sh; then
             echo "ERROR: unrendered template action in warp hook" >&2; exit 1
           fi

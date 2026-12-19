@@ -30,7 +30,7 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
 | Script | What |
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
-| `run_once_before_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`) |
+| `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -231,7 +231,7 @@ warp_proxy = true
 
 | Piece | Where |
 |---|---|
-| `run_once_before_15_warp_proxy.sh.tmpl` | adds Cloudflare's apt repo + keyring, installs `cloudflare-warp`, sets `mode proxy`, `proxy port`, connects |
+| `run_after_15_warp_proxy.sh.tmpl` | adds Cloudflare's apt repo + keyring, installs `cloudflare-warp`, sets `mode proxy`, `proxy port`, connects. Runs on every apply: no-ops once configured, and completes the setup after you register |
 | `.chezmoidata/software.yaml` -> `services.warp_proxy.port` | listening port (40000) |
 
 Without the data key the hook runs and skips (`==> [warp] not enabled on this
@@ -561,7 +561,7 @@ dotfiles/
 │   │                                # not written to $HOME); *.tmpl render from
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
-│   ├── run_once_before_15_warp_proxy.sh.tmpl # WARP proxy (data warp_proxy)
+│   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell

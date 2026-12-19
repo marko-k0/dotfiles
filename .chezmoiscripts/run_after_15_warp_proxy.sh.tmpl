@@ -12,6 +12,12 @@
 #   warp-cli --accept-tos registration new --team <name>   (Zero Trust)
 # Without a registration this script installs the package and stops with a
 # warning instead of failing the apply.
+#
+# It runs on EVERY apply (run_after_, not run_once_): an unregistered machine
+# exits early, and a run_once_ hook would be recorded as done at that point,
+# so registering later and re-applying would never set proxy mode. Here the
+# next apply after registration completes the setup. All steps are no-ops
+# once the state matches.
 {{ if not (and (hasKey . "warp_proxy") .warp_proxy) -}}
 echo "==> [warp] not enabled on this machine, skipping"
 exit 0
@@ -74,7 +80,8 @@ fi
 if ! warp-cli --accept-tos registration show >/dev/null 2>&1; then
     warn "WARP is not registered (or warp-svc is not running); skipping proxy setup"
     warn "register once with: warp-cli --accept-tos registration new"
-    warn "then re-apply, or run: warp-cli --accept-tos mode proxy && warp-cli --accept-tos proxy port ${PORT}"
+    warn "then re-apply (this hook runs every apply), or run all three manually:"
+    warn "  warp-cli --accept-tos mode proxy && warp-cli --accept-tos proxy port ${PORT} && warp-cli --accept-tos connect"
     exit 0
 fi
 
