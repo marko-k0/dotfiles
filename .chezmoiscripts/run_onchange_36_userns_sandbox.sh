@@ -18,6 +18,16 @@ EXTRA_PROFILE=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
 ETC_PROFILE=/etc/apparmor.d/bwrap-userns-restrict
 HOOK_MARKER="# managed by dotfiles run_onchange_36_userns_sandbox"
 
+# AppArmor must be active in the *kernel*, not merely installed: bare Docker
+# containers have no securityfs mount, the parser then fails with the same
+# rc=1 as a benign empty match, and loading policy would be impossible while
+# the failing probe would trigger the sysctl weakening. Neither is wanted
+# there; bwrap-under-AppArmor is a host concern.
+if [ ! -d /sys/kernel/security/apparmor ]; then
+    log "AppArmor not active (no securityfs); skipping"
+    exit 0
+fi
+
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=""
 else
