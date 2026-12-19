@@ -93,6 +93,10 @@ mise:
     kubectx: "0.11.0"   # kubens is declared separately below
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
+    # LazyVim treesitter (main) needs the tree-sitter CLI for parser builds.
+    # Mason installs it lazily on first interactive open (async, races with
+    # headless :Lazy! sync in CI); mise owns it deterministically instead.
+    "aqua:tree-sitter/tree-sitter": "0.27.3"
     "aqua:cilium/cilium-cli": "0.20.3"
     # --- service/cluster ops tooling ---------------------------------------
     # Tier 0: used constantly when debugging Go services and their clusters.
@@ -148,6 +152,11 @@ packages:
     - powerline
     - direnv
     - kitty-terminfo
+    # LazyVim treesitter (main) compiles parser C sources at install time:
+    # without cc the first :TSUpdate reports "Unmet requirements ... C
+    # compiler". build-essential is the smallest metapackage guaranteeing cc +
+    # make (gcc alone is insufficient for some parser build systems).
+    - build-essential
     # unprivileged-userns sandbox support: the bwrap binary plus the distro's
     # reference AppArmor profiles (bwrap-userns-restrict et al., disabled by
     # default in /usr/share/apparmor/extra-profiles). System integration
