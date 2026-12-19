@@ -148,6 +148,14 @@ packages:
     - powerline
     - direnv
     - kitty-terminfo
+    # unprivileged-userns sandbox support: the bwrap binary plus the distro's
+    # reference AppArmor profiles (bwrap-userns-restrict et al., disabled by
+    # default in /usr/share/apparmor/extra-profiles). System integration
+    # (/etc/apparmor.d, setuid-adjacent helper), not release binaries, so
+    # packages: not mise.tools. Installed by run_onchange_36_userns_sandbox's
+    # sibling package hook; the hook wires the profile.
+    - bubblewrap
+    - apparmor-profiles
     # ops / load testing (names differ from Arch below)
     - conntrack        # package name is `conntrack`, not conntrack-tools
     - socat
