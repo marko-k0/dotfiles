@@ -8,15 +8,18 @@
 # over hand-written policy. Everything is scoped to /usr/bin/bwrap; ai-jail
 # delegates to bwrap, so that is the only binary needing coverage. The
 # restriction itself stays enabled; only a broken setup falls back to the
-# sysctl weakening, and that is logged loudly.
+# sysctl weakening, and even that is reverted when it does not fix bwrap.
 # Runs via chezmoi whenever this script's contents change (run_onchange).
 set -euo pipefail
 log() { echo "==> [userns] $*"; }
+warn() { echo "WARNING: [userns] $*" >&2; }
 
 RESTRICT_FILE=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
 EXTRA_PROFILE=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
 ETC_PROFILE=/etc/apparmor.d/bwrap-userns-restrict
 HOOK_MARKER="# managed by dotfiles run_onchange_36_userns_sandbox"
+SYSCTL_NAME=kernel.apparmor_restrict_unprivileged_userns
+SYSCTL_CONF=/etc/sysctl.d/90-allow-userns.conf
 
 # AppArmor must be active in the *kernel*, not merely installed: bare Docker
 # containers have no securityfs mount, the parser then fails with the same
@@ -37,7 +40,7 @@ fi
 # Nothing to do on kernels without the restriction (or when it is off), or
 # when AppArmor/bwrap are not present at all.
 if [ ! -r "$RESTRICT_FILE" ]; then
-    log "no apparmor_restrict_unprivileged_userns sysctl; skipping"
+    log "no $SYSCTL_NAME sysctl; skipping"
     exit 0
 fi
 if [ "$(cat "$RESTRICT_FILE")" != "1" ]; then
@@ -53,9 +56,34 @@ if ! command -v bwrap >/dev/null 2>&1; then
     exit 0
 fi
 
+# Ownership: this hook may only rewrite a profile file it wrote itself
+# (identified by the marker). Anything else in /etc/apparmor.d attaching
+# /usr/bin/bwrap - the distro's own files or an administrator's customized
+# copy - is left untouched, with or without backup.
+hook_owns_profile() {
+    [ -f "$ETC_PROFILE" ] && grep -qF "$HOOK_MARKER" "$ETC_PROFILE"
+}
+
+# Loading is asserted, not assumed: files matching on disk do not prove the
+# profile is loaded into the kernel (a previous run can have copied fine and
+# failed at parser time). Always reload when we reach the install branch;
+# apparmor_parser -r on a loaded, identical profile is cheap and idempotent.
+load_profile() {
+    local file="$1"
+    if ! $SUDO apparmor_parser -r "$file" 2>/dev/null; then
+        return 1
+    fi
+    # Confirm the kernel actually took it: securityfs lists loaded profiles.
+    if ! $SUDO grep -qxF "$(sed -n 's/^profile \([^ ]*\).*/\1/p' "$file" | head -1)" \
+        <(cat /sys/kernel/security/apparmor/profiles 2>/dev/null); then
+        return 1
+    fi
+    return 0
+}
+
 # podman, buildah and crun already have distro-shipped userns profiles; do not
-# touch them. Detect any other already-loaded profile attaching /usr/bin/bwrap
-# (excluding this hook's own file) and defer to it.
+# touch them. Any other profile attaching /usr/bin/bwrap (excluding the file
+# this hook owns) also wins: defer to it.
 existing=""
 for f in /etc/apparmor.d/*; do
     [ "$f" = "$ETC_PROFILE" ] && continue
@@ -64,25 +92,29 @@ for f in /etc/apparmor.d/*; do
         break
     fi
 done
+
+installed=""
 if [ -n "$existing" ]; then
     log "existing bwrap profile found in ${existing}; leaving it alone"
-else
-    if [ -f "$EXTRA_PROFILE" ]; then
-        # Prefer the distro reference profile. Copy only when it differs, then
-        # reload; both steps are no-ops on an unchanged system.
-        if [ ! -f "$ETC_PROFILE" ] || ! cmp -s "$EXTRA_PROFILE" "$ETC_PROFILE"; then
-            log "installing distro reference profile ${EXTRA_PROFILE##*/}"
-            $SUDO cp "$EXTRA_PROFILE" "$ETC_PROFILE"
-            $SUDO apparmor_parser -r "$ETC_PROFILE"
-        else
-            log "bwrap profile already current"
-        fi
+    installed="existing"
+elif hook_owns_profile && [ -f "$EXTRA_PROFILE" ] && cmp -s "$EXTRA_PROFILE" "$ETC_PROFILE"; then
+    # Our copy of the reference profile, unchanged upstream. Still (re)load it:
+    # identical bytes do not prove the kernel has the profile loaded (e.g. the
+    # previous run failed between cp and parser).
+    log "bwrap profile file is current; ensuring it is loaded"
+    if load_profile "$ETC_PROFILE"; then
+        installed="reference"
     else
-        # Fallback: minimal generated profile with the same shape (userns
-        # allowed for bwrap, children stacked without capabilities).
-        if [ ! -f "$ETC_PROFILE" ] || ! grep -qF "$HOOK_MARKER" "$ETC_PROFILE"; then
-            log "distro reference profile not available; writing minimal profile"
-            $SUDO tee "$ETC_PROFILE" >/dev/null <<'PROFILE'
+        warn "profile is on disk but will not load; see errors above"
+    fi
+elif hook_owns_profile || [ ! -f "$ETC_PROFILE" ]; then
+    # Either no profile file yet, or one this hook wrote (safe to rewrite).
+    if [ -f "$EXTRA_PROFILE" ]; then
+        log "installing distro reference profile ${EXTRA_PROFILE##*/}"
+        $SUDO cp "$EXTRA_PROFILE" "$ETC_PROFILE"
+    else
+        log "distro reference profile not available; writing minimal profile"
+        $SUDO tee "$ETC_PROFILE" >/dev/null <<'PROFILE'
 # managed by dotfiles run_onchange_36_userns_sandbox
 abi <abi/4.0>,
 include <tunables/global>
@@ -91,28 +123,64 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
   include if exists <local/bwrap-userns>
 }
 PROFILE
-            if ! $SUDO apparmor_parser -r "$ETC_PROFILE" 2>/dev/null; then
-                log "abi/4.0 parse failed; retrying without the abi line"
-                $SUDO sed -i '/^abi <abi\/4.0>/d' "$ETC_PROFILE"
-                $SUDO apparmor_parser -r "$ETC_PROFILE"
-            fi
-        else
-            log "bwrap profile already installed"
+        if ! load_profile "$ETC_PROFILE"; then
+            log "abi/4.0 parse failed; retrying without the abi line"
+            $SUDO sed -i '/^abi <abi\/4.0>/d' "$ETC_PROFILE"
         fi
     fi
+    if load_profile "$ETC_PROFILE"; then
+        installed="new"
+    else
+        warn "could not load $ETC_PROFILE; removing our file to avoid a stale half-state"
+        $SUDO rm -f "$ETC_PROFILE"
+    fi
+else
+    # A profile file exists that this hook does not own and no other file
+    # attaches /usr/bin/bwrap: treat it as administrator policy.
+    log "${ETC_PROFILE} exists but is not managed by this hook; leaving it alone"
+    installed="admin"
 fi
 
 # The proof is functional: whatever policy is in place, bwrap must work.
-if bwrap --ro-bind / / --dev /dev true 2>/dev/null; then
-    log "bwrap userns OK; apparmor_restrict_unprivileged_userns stays 1"
+if [ -n "$installed" ] && bwrap --ro-bind / / --dev /dev true 2>/dev/null; then
+    log "bwrap userns OK; $SYSCTL_NAME stays 1"
     exit 0
 fi
 
 # Weakened fallback only when policy did not help: disable the restriction
-# system-wide. Loud, and only on the path that needs it.
-log "WARNING: bwrap still failing; weakening fallback (sysctl userns=0)"
-printf '# Warning: fallback written by dotfiles run_onchange_36_userns_sandbox\nkernel.apparmor_restrict_unprivileged_userns = 0\n' \
-    | $SUDO tee /etc/sysctl.d/90-allow-userns.conf >/dev/null
-$SUDO sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-log "fallback applied; bwrap probe should now pass"
-bwrap --ro-bind / / --dev /dev true
+# system-wide, LIVE FIRST, and persist it only after the probe actually
+# passes. If even that cannot make bwrap work (e.g. exhausted namespace
+# limits), roll everything back: leaving the machine weakened without a
+# working sandbox survives reboots and helps nobody.
+log "WARNING: bwrap still failing; trying weakened fallback ($SYSCTL_NAME=0)"
+prev_value="$(cat "$RESTRICT_FILE")"
+prev_conf=""
+[ -f "$SYSCTL_CONF" ] && prev_conf="$(cat "$SYSCTL_CONF")"
+
+cleanup_fallback() {
+    $SUDO sysctl -w "$SYSCTL_NAME=$prev_value" >/dev/null
+    if [ -n "$prev_conf" ]; then
+        printf '%s\n' "$prev_conf" | $SUDO tee "$SYSCTL_CONF" >/dev/null
+    else
+        $SUDO rm -f "$SYSCTL_CONF"
+    fi
+}
+
+if ! $SUDO sysctl -w "$SYSCTL_NAME=0" >/dev/null; then
+    warn "cannot set $SYSCTL_NAME at runtime; giving up"
+    exit 1
+fi
+if bwrap --ro-bind / / --dev /dev true 2>/dev/null; then
+    printf '# Warning: fallback written by dotfiles run_onchange_36_userns_sandbox\n%s = 0\n' "$SYSCTL_NAME" \
+        | $SUDO tee "$SYSCTL_CONF" >/dev/null
+    warn "fallback applied and persisted ($SYSCTL_CONF): the sandbox works only with AppArmor userns protection disabled. Investigate the profile instead of keeping this long-term."
+    exit 0
+fi
+
+warn "bwrap fails even with the restriction disabled; rolling back"
+cleanup_fallback
+if [ -n "$prev_conf" ]; then
+    log "previous sysctl config restored"
+fi
+log "bwrap remains broken for an unrelated reason; $SYSCTL_NAME stays 1"
+exit 1
