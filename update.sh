@@ -201,6 +201,35 @@ fi
 # to pull: lazy.nvim updates LazyVim and every plugin.
 
 # ---------------------------------------------------------------------------
+# Cloudflare WARP proxy (report only)
+# ---------------------------------------------------------------------------
+# The package and its state belong to warp-svc, and `--system` (apt upgrade) is
+# what actually updates it. This only surfaces a disconnected proxy, because a
+# silently-down proxy makes the per-request `curl -x` calls fail later.
+if command -v warp-cli >/dev/null 2>&1; then
+    log "Checking the WARP proxy"
+    # Capture first: `cmd | grep -q` under pipefail can return 141.
+    warp_status="$(warp-cli --accept-tos status 2>/dev/null || true)"
+    # Connected does not imply proxy mode: a full-tunnel setup is also
+    # "Connected", and there is no localhost proxy in that case.
+    warp_mode="$(warp-cli --accept-tos settings 2>/dev/null \
+        | sed -n 's/.*Mode: //p' || true)"
+    case "$warp_status" in
+        *"Status update: Connected"*)
+            case "$warp_mode" in
+                WarpProxy*)
+                    log "WARP: connected (proxy on 127.0.0.1:${warp_mode##*port })"
+                    ;;
+                *)
+                    log "WARP: connected (mode: ${warp_mode:-unknown}; no local proxy)"
+                    ;;
+            esac
+            ;;
+        *) warn "WARP: not connected (check: warp-cli --accept-tos status)" ;;
+    esac
+fi
+
+# ---------------------------------------------------------------------------
 # Plugin managers (their own update paths)
 # ---------------------------------------------------------------------------
 if [ -x "$HOME/.tmux/plugins/tpm/bin/update_plugins" ]; then

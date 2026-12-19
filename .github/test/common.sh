@@ -36,13 +36,18 @@ run_init_as_tester() {
 check_setup_scripts_ran() {
     echo "=== All setup scripts must have run ==="
     # claude skips in CI (its installer 403s datacenter IPs)
-    for stage in packages mise tmux fish nvim-plugins shell; do
+    for stage in packages warp mise tmux fish nvim-plugins shell; do
         grep -q "==> \[$stage\]" /tmp/init.log || {
             echo "ERROR: [${stage}] script never ran" >&2; exit 1;
         }
     done
     grep -q "\[claude\] CI environment detected" /tmp/init.log || {
         echo "ERROR: claude script did not hit its CI skip" >&2; exit 1;
+    }
+    # Gated service (data `warp_proxy = true` on ovh0 only): without the data
+    # key the hook must still run and skip cleanly.
+    grep -q "\[warp\] not enabled on this machine" /tmp/init.log || {
+        echo "ERROR: warp hook did not hit its disabled skip" >&2; exit 1;
     }
 }
 

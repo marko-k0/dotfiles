@@ -220,3 +220,15 @@ packages:
 # (docker-ce, containerd.io, buildx/compose plugins, a systemd service and the
 # docker group). Installing distro `docker.io` here would replace that setup,
 # and mise cannot manage a daemon.
+
+services:
+  # Machine-specific services. These are NOT installed everywhere: the
+  # corresponding hook is a no-op unless the machine opts in with a `[data]`
+  # key in ~/.config/chezmoi/chezmoi.toml (here: `warp_proxy = true`).
+  warp_proxy:
+    # Cloudflare WARP client in proxy mode. Use per request when a site blocks
+    # the direct datacenter IP: `curl -x http://127.0.0.1:<port> ...`.
+    # The hook adds Cloudflare's apt repository and the package (Ubuntu/Debian
+    # only). Account registration stays manual and per machine:
+    #   warp-cli --accept-tos registration new
+    port: 40000
