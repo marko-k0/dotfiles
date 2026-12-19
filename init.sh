@@ -47,8 +47,24 @@ install_chezmoi() {
 # `chezmoi --version` prints "chezmoi version v2.75.0, commit ..., built at ...".
 # sed/awk instead of `| head -1` so a closed pipe cannot turn into SIGPIPE (141)
 # under `set -o pipefail` on a closed stdout.
+#
+# Both helpers prefer the copy this script installs (~/.local/bin): a distro-wide
+# /usr/local/bin/chezmoi earlier on PATH would otherwise be inspected here while
+# the upgrade lands in ~/.local/bin, so the old copy would stay active and every
+# run would download again.
+chezmoi_bin() {
+    if [ -x "$HOME/.local/bin/chezmoi" ]; then
+        echo "$HOME/.local/bin/chezmoi"
+    else
+        command -v chezmoi 2>/dev/null || true
+    fi
+}
+
 installed_chezmoi_version() {
-    chezmoi --version 2>/dev/null | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p'
+    local bin
+    bin="$(chezmoi_bin)"
+    [ -n "$bin" ] || return 1
+    "$bin" --version 2>/dev/null | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p'
 }
 
 installed="$(installed_chezmoi_version || true)"

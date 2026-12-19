@@ -82,13 +82,27 @@ render_and_run() {
 # post-quantum age recipients (age1pq1...), it can only read them.
 # shellcheck disable=SC2317,SC2329  # called indirectly through run_step "$@"
 refresh_chezmoi() {
-    local pin installed attempt tmp rc
+    local pin bin active installed after attempt tmp rc
     pin="$(sed -n 's/^CHEZMOI_VERSION="\(.*\)"/\1/p' "$REPO_DIR/init.sh")"
     if [ -z "$pin" ]; then
         warn "no CHEZMOI_VERSION pin found in init.sh; not touching chezmoi"
         return 0
     fi
-    installed="$(chezmoi --version 2>/dev/null \
+    # Inspect the copy this repo installs into (~/.local/bin), not just whatever
+    # `chezmoi` resolves to: a distro-wide /usr/local/bin/chezmoi earlier on
+    # PATH would otherwise be checked here while the upgrade lands in
+    # ~/.local/bin, so the old copy stays active and every run re-downloads.
+    bin="$HOME/.local/bin/chezmoi"
+    [ -x "$bin" ] || bin="$(command -v chezmoi 2>/dev/null || true)"
+    if [ -z "$bin" ]; then
+        warn "chezmoi not found in ~/.local/bin or on PATH; skipping its version check"
+        return 0
+    fi
+    active="$(command -v chezmoi 2>/dev/null || true)"
+    if [ -n "$active" ] && [ "$(readlink -f "$active")" != "$(readlink -f "$bin")" ]; then
+        warn "chezmoi on PATH is ${active}, but this repo manages ${bin}"
+    fi
+    installed="$("$bin" --version 2>/dev/null \
         | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p')"
     if [ "$installed" = "$pin" ]; then
         log "chezmoi ${installed} is at the pin"
@@ -108,14 +122,26 @@ refresh_chezmoi() {
         fi
         rm -f "$tmp"
         if [ "$rc" -eq 0 ]; then
-            return 0
+            break
         fi
         if [ "$attempt" -lt 3 ]; then
             warn "chezmoi download failed (attempt ${attempt}/3), retrying in 5s"
             sleep 5
         fi
     done
-    return 1
+    if [ "$rc" -ne 0 ]; then
+        return 1
+    fi
+    # Verify the copy that was just installed, regardless of which binary was
+    # inspected above. Returning 0 while an older binary is still first on PATH
+    # is how this step silently stops working.
+    after="$("$HOME/.local/bin/chezmoi" --version 2>/dev/null \
+        | sed -n '1s/^chezmoi version \([^,]*\).*/\1/p')"
+    if [ "$after" != "$pin" ]; then
+        warn "installed chezmoi reports ${after:-unknown}, expected ${pin}"
+        return 1
+    fi
+    return 0
 }
 
 # ---------------------------------------------------------------------------
