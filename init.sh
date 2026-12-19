@@ -72,7 +72,9 @@ if [ -f "$cfg" ]; then
         cp "$cfg" "$backup"
         echo "    previous config backed up to ${backup}"
     fi
-    grep -vE '^[[:space:]]*sourceDir[[:space:]]*=' "$cfg" > "${cfg}.tmp"
+    # grep exits 1 when every line matches (cfg holds only sourceDir), which
+    # is exactly the steady state after the first run: keep the empty result.
+    grep -vE '^[[:space:]]*sourceDir[[:space:]]*=' "$cfg" > "${cfg}.tmp" || true
 else
     : > "${cfg}.tmp"
 fi
