@@ -70,12 +70,22 @@ hook_owns_profile() {
 # apparmor_parser -r on a loaded, identical profile is cheap and idempotent.
 load_profile() {
     local file="$1"
-    if ! $SUDO apparmor_parser -r "$file" 2>/dev/null; then
+    local name
+    name="$(sed -n 's/^profile \([^ ]*\).*/\1/p' "$file" | head -1)"
+    if [ -z "$name" ]; then
+        warn "cannot extract profile name from $file"
         return 1
     fi
-    # Confirm the kernel actually took it: securityfs lists loaded profiles.
-    if ! $SUDO grep -qxF "$(sed -n 's/^profile \([^ ]*\).*/\1/p' "$file" | head -1)" \
-        <(cat /sys/kernel/security/apparmor/profiles 2>/dev/null); then
+    if ! $SUDO apparmor_parser -r "$file" 2>/dev/null; then
+        warn "apparmor_parser failed for $file"
+        return 1
+    fi
+    # Confirm the kernel actually took it. securityfs lists entries as
+    # "name (mode)", e.g. "bwrap (enforce)": match the name at line start,
+    # not the whole line. Root-readable, hence the SUDO.
+    if ! $SUDO grep -qE "^${name}([[:space:]]|$)" \
+        /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+        warn "profile ${name} absent from the kernel profile list"
         return 1
     fi
     return 0
@@ -166,21 +176,27 @@ cleanup_fallback() {
     fi
 }
 
+# Any exit past this point happens with the LIVE setting at 0: restore state
+# no matter how we leave (failed probe, failed conf write, interrupt).
+# shellcheck disable=SC2329  # invoked from the EXIT trap below
+trap 'rc=$?; cleanup_fallback 2>/dev/null; warn "fallback rolled back (rc=$rc)"; exit $rc' EXIT
+
 if ! $SUDO sysctl -w "$SYSCTL_NAME=0" >/dev/null; then
     warn "cannot set $SYSCTL_NAME at runtime; giving up"
     exit 1
 fi
 if bwrap --ro-bind / / --dev /dev true 2>/dev/null; then
-    printf '# Warning: fallback written by dotfiles run_onchange_36_userns_sandbox\n%s = 0\n' "$SYSCTL_NAME" \
-        | $SUDO tee "$SYSCTL_CONF" >/dev/null
-    warn "fallback applied and persisted ($SYSCTL_CONF): the sandbox works only with AppArmor userns protection disabled. Investigate the profile instead of keeping this long-term."
-    exit 0
+    # Persist only when the weakened state is proven to work AND the write
+    # succeeds; otherwise the trap restores the protected setting.
+    if printf '# Warning: fallback written by dotfiles run_onchange_36_userns_sandbox\n%s = 0\n' "$SYSCTL_NAME" \
+        | $SUDO tee "$SYSCTL_CONF" >/dev/null; then
+        trap - EXIT
+        warn "fallback applied and persisted ($SYSCTL_CONF): the sandbox works only with AppArmor userns protection disabled. Investigate the profile instead of keeping this long-term."
+        exit 0
+    fi
+    warn "could not persist $SYSCTL_CONF; restoring protection"
+    exit 1
 fi
 
-warn "bwrap fails even with the restriction disabled; rolling back"
-cleanup_fallback
-if [ -n "$prev_conf" ]; then
-    log "previous sysctl config restored"
-fi
-log "bwrap remains broken for an unrelated reason; $SYSCTL_NAME stays 1"
+warn "bwrap fails even with the restriction disabled"
 exit 1
