@@ -677,13 +677,18 @@ upstream breakage: new tool versions, URL rot):
   config for both the Ubuntu and Raspbian branches and parse-checks it with
   `fish -n`; verifies `.chezmoiignore` deploys `.vimrc` only on Raspbian and
   keeps `init.sh`/`update.sh` out of `$HOME`
-- **ubuntu-2404 / archlinux** — full end-to-end: the exact `init.sh` a fresh
-  machine would run, inside the official `ubuntu:24.04` / `archlinux:base-devel`
-  containers as an unprivileged user with sudo, then assertions on the installed
-  state: every mise tool at its pinned version, `/usr/local/bin/go` is a real
+- **ubuntu-2404 / ubuntu-2604 / archlinux** — full end-to-end: the exact
+  `init.sh` a fresh machine would run, inside the official `ubuntu:24.04`,
+  `ubuntu:26.04` (next LTS: catches distro drift early; planned to replace the
+  24.04 job) / `archlinux:base-devel` containers as an unprivileged user with
+  sudo, then assertions on the installed state: every mise tool at its pinned
+  version, `/usr/local/bin/go` is a real
   symlink (no shim), Neovim/kubectl/kind/helm resolve through shims in a login
   shell, distro packages present, the LazyVim config loads with no startup
-  errors, the fish config parses and starts
+  errors, the fish config parses and starts. Both Ubuntu jobs also re-run
+  `init.sh` (bootstrap must be idempotent) and run a full `update.sh` pass.
+  Shared assertions live in `.github/test/common.sh`; the distro scripts keep
+  only bootstrap and the mise-vs-distro negative checks.
 
 The Claude Code installer is skipped in CI (`DOTFILES_CI=1`): claude.ai serves
 HTTP 403 to datacenter IPs, so that install can only be verified on a real
@@ -694,6 +699,8 @@ To run the same tests locally:
 ```bash
 docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
   ubuntu:24.04 bash /repo/.github/test/ubuntu.sh
+docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
+  ubuntu:26.04 bash /repo/.github/test/ubuntu.sh
 docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
   archlinux:base-devel bash /repo/.github/test/arch.sh
 ```

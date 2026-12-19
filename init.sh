@@ -72,7 +72,14 @@ if [ -f "$cfg" ]; then
         cp "$cfg" "$backup"
         echo "    previous config backed up to ${backup}"
     fi
-    grep -vE '^[[:space:]]*sourceDir[[:space:]]*=' "$cfg" > "${cfg}.tmp"
+    # grep exits 1 when every line matches (cfg holds only sourceDir), which
+    # is exactly the steady state after the first run: keep the empty result.
+    # Any other rc is a real error (unreadable cfg, bad pattern): stop before
+    # the rewrite below would replace chezmoi.toml with stale contents.
+    grep -vE '^[[:space:]]*sourceDir[[:space:]]*=' "$cfg" > "${cfg}.tmp" || {
+        rc=$?
+        [ "$rc" -eq 1 ] || exit "$rc"
+    }
 else
     : > "${cfg}.tmp"
 fi
