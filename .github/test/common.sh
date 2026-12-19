@@ -182,6 +182,18 @@ check_nvim_loads() {
         printf '%s\n' "$picker_log" >&2
         exit 1
     fi
+
+    # LazyVim treesitter (main) compiles parsers at install time and needs
+    # cc/tree-sitter-cli/tar/curl; a fresh distro container ships none of
+    # them, so the first :TSUpdate reports "Unmet requirements ... C
+    # compiler". That is exactly the failure users see on open, so assert
+    # the requirement probe passes instead of trusting transitive deps.
+    ts_log="$(su tester -c "nvim --headless '+lua local ok, health = require([[lazyvim.util.treesitter]]).check(); print([[ts-ok=]] .. tostring(ok)); for k, v in pairs(health) do print([[ts-req-]] .. k .. [[=]] .. tostring(v)) end' +qa" 2>&1 || true)"
+    if ! printf '%s\n' "$ts_log" | grep -q 'ts-ok=true'; then
+        echo "ERROR: LazyVim treesitter requirements unmet (C compiler/tree-sitter-cli/tar/curl):" >&2
+        printf '%s\n' "$ts_log" >&2
+        exit 1
+    fi
 }
 
 # OSC 52 wiring in lua/config/options.lua: it is a fallback for environments
