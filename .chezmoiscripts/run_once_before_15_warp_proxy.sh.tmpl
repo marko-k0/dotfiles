@@ -1,0 +1,97 @@
+#!/bin/bash
+# Cloudflare WARP client in proxy mode (127.0.0.1:<port>).
+#
+# Use it per request when a site blocks the direct datacenter IP:
+#   curl -x http://127.0.0.1:<port> ...
+# It is not a system-wide proxy: nothing else is rerouted, which is deliberate
+# (a global HTTPS_PROXY would leak into API calls and every tool).
+#
+# Deployed only on machines that opted in with chezmoi data `warp_proxy = true`.
+# Account registration is per machine and interactive, so it stays manual:
+#   warp-cli --accept-tos registration new                 (free tier)
+#   warp-cli --accept-tos registration new --team <name>   (Zero Trust)
+# Without a registration this script installs the package and stops with a
+# warning instead of failing the apply.
+{{ if not (and (hasKey . "warp_proxy") .warp_proxy) -}}
+echo "==> [warp] not enabled on this machine, skipping"
+exit 0
+{{ else -}}
+set -euo pipefail
+log()  { echo "==> [warp] $*"; }
+warn() { echo "WARNING: [warp] $*" >&2; }
+
+PORT="{{ .services.warp_proxy.port }}"
+KEYRING=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+LIST=/etc/apt/sources.list.d/cloudflare-client.list
+
+if ! command -v apt-get >/dev/null 2>&1; then
+    # Arch has no official repo; the AUR package is cloudflare-warp-bin.
+    log "no apt-get: Ubuntu/Debian only (Arch: AUR cloudflare-warp-bin), skipping"
+    exit 0
+fi
+
+# 1) Package + Cloudflare's apt repository (idempotent).
+if [ ! -s "$KEYRING" ] || [ ! -s "$LIST" ]; then
+    log "Adding the Cloudflare WARP apt repository"
+    tmp="$(mktemp)"
+    # SC2064 wants double quotes so $tmp is expanded now, not at EXIT.
+    # shellcheck disable=SC2064
+    trap "rm -f '${tmp}'" EXIT
+    curl -fsSL --retry 3 --max-time 30 \
+        -o "$tmp" https://pkg.cloudflareclient.com/pubkey.gpg
+    [ -s "$tmp" ] || { echo "ERROR: [warp] empty repository key download" >&2; exit 1; }
+    sudo gpg --yes --dearmor -o "$KEYRING" "$tmp"
+    sudo chmod 0644 "$KEYRING"
+
+    codename=""
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/etc/os-release
+        . /etc/os-release
+        codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+    fi
+    if [ -z "$codename" ]; then
+        echo "ERROR: [warp] cannot determine the distro codename for the apt line" >&2
+        exit 1
+    fi
+    printf 'deb [signed-by=%s] https://pkg.cloudflareclient.com/ %s main\n' \
+        "$KEYRING" "$codename" | sudo tee "$LIST" >/dev/null
+fi
+
+if ! dpkg -s cloudflare-warp >/dev/null 2>&1; then
+    log "Installing cloudflare-warp"
+    sudo apt-get update -qq
+    sudo apt-get install -y cloudflare-warp
+else
+    log "cloudflare-warp already installed"
+fi
+
+if ! command -v warp-cli >/dev/null 2>&1; then
+    echo "ERROR: [warp] warp-cli missing after install" >&2
+    exit 1
+fi
+
+# 2) Registration is account-bound: never create one silently.
+if ! warp-cli --accept-tos registration show >/dev/null 2>&1; then
+    warn "WARP is not registered (or warp-svc is not running); skipping proxy setup"
+    warn "register once with: warp-cli --accept-tos registration new"
+    warn "then re-apply, or run: warp-cli --accept-tos mode proxy && warp-cli --accept-tos proxy port ${PORT}"
+    exit 0
+fi
+
+# 3) Proxy mode on the configured port. All three commands are no-ops when the
+# state already matches, and warp-svc persists them across restarts.
+warp-cli --accept-tos mode proxy >/dev/null
+warp-cli --accept-tos proxy port "$PORT" >/dev/null
+warp-cli --accept-tos connect >/dev/null
+
+# Capture first, then match: `cmd | grep -q` under pipefail can return 141.
+warp_status="$(warp-cli --accept-tos status 2>/dev/null || true)"
+case "$warp_status" in
+    *"Status update: Connected"*)
+        log "connected: proxy on 127.0.0.1:${PORT}"
+        ;;
+    *)
+        warn "warp-cli reports not connected; check: warp-cli --accept-tos status"
+        ;;
+esac
+{{ end -}}

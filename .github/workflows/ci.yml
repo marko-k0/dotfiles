@@ -96,6 +96,24 @@ jobs:
           # the command it wraps, it does not put the tool on PATH for later
           # steps.
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/rendered/*.sh
+      - name: "Machine-gated hook: WARP proxy"
+        # The default render above exercises the disabled branch (no chezmoi
+        # data). Render the enabled branch too, so a change to the data key or
+        # to .services.warp_proxy cannot silently produce a broken script.
+        run: |
+          set -euo pipefail
+          grep -q '\[warp\] not enabled on this machine' \
+            /tmp/rendered/run_once_before_15_warp_proxy.sh || {
+            echo "ERROR: warp hook does not skip without its data key" >&2; exit 1; }
+          printf '{"warp_proxy":true}' > /tmp/ovr-warp.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-warp.json \
+            < .chezmoiscripts/run_once_before_15_warp_proxy.sh.tmpl > /tmp/warp-enabled.sh
+          if grep -q '{{' /tmp/warp-enabled.sh; then
+            echo "ERROR: unrendered template action in warp hook" >&2; exit 1
+          fi
+          grep -q 'proxy port' /tmp/warp-enabled.sh || {
+            echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |
