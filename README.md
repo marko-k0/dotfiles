@@ -35,7 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
-| `run_after_62_agentgateway.sh.tmpl` | loopback MCP credential proxy unit (only where data `agentgateway = true`; partial) |
+| `run_after_62_agentgateway.sh.tmpl` | loopback MCP credential proxy unit (only where `litellm` and `omnigent` are both on; partial) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -267,9 +267,13 @@ no key at all: `http://127.0.0.1:3111/mcp`. Model traffic stays with the local
 model gateway; this is the credentialed edge in front of MCP servers (and later
 A2A).
 
+It has no switch of its own: it deploys exactly where the two services it fronts
+are on, so the pair that makes it useful is also the pair that turns it on.
+
 ```toml
 [data]
-agentgateway = true
+litellm = true
+omnigent = true
 ```
 
 **This is a partial deploy on purpose.** What is settled: the gated unit, the

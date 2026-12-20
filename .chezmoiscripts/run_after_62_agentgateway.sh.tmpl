@@ -1,27 +1,27 @@
 #!/bin/bash
 # agentgateway: reconcile the loopback MCP credential proxy.
 #
-# Deployed only on machines that opted in with chezmoi data `agentgateway = true`:
-# that is what makes ~/.config/agentgateway/config.yaml exist. (.chezmoiignore
-# cannot gate scripts, so the check is here.)
+# Deployed only where BOTH services it front are present: chezmoi data
+# `litellm = true` and `omnigent = true`. There is no separate switch, because
+# the proxy exists to hold the credentials those two consume; on any other
+# machine it is dead weight. (run_* hooks cannot be gated by .chezmoiignore:
+# chezmoi executes them regardless, so the check renders here.)
 #
 # This is a PARTIAL deploy on purpose: the upstream credential is still a
 # placeholder in the rendered config, and until it is replaced the service must
 # not run (it would start and then fail every upstream call). The hook says so
 # and leaves the unit stopped. Once the secret materializer writes the real
 # value, the same hook starts it with no change here.
+{{ if not (and (hasKey . "litellm") .litellm (hasKey . "omnigent") .omnigent) -}}
+echo "==> [agentgateway] needs litellm and omnigent, skipping"
+exit 0
+{{ else -}}
 set -euo pipefail
 log()  { echo "==> [agentgateway] $*"; }
 warn() { echo "WARNING: [agentgateway] $*" >&2; }
 
 AG_CONFIG="$HOME/.config/agentgateway/config.yaml"
 AG_BIN="/usr/local/bin/agentgateway"
-
-if [ ! -f "$AG_CONFIG" ]; then
-    # echo, not log(): CI asserts this exact line from outside the script.
-    echo "==> [agentgateway] not enabled on this machine, skipping"
-    exit 0
-fi
 
 if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
     log "no systemd user session: nothing to reconcile"
@@ -31,7 +31,7 @@ fi
 systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed"
 
 if grep -q 'REPLACE_WITH_SECRET' "$AG_CONFIG"; then
-    # Stale unit from a hand-written setup would otherwise keep running with a
+    # A stale unit from a hand-written setup would otherwise keep running with a
     # config chezmoi just replaced.
     systemctl --user stop agentgateway.service >/dev/null 2>&1 || true
     warn "config still carries the placeholder credential; service left stopped"
@@ -51,3 +51,4 @@ if systemctl --user restart agentgateway.service; then
 else
     warn "restart failed; see systemctl --user status agentgateway.service"
 fi
+{{ end -}}

@@ -136,11 +136,19 @@ jobs:
         # are about the shape and the gate, not about upstream behaviour.
         run: |
           set -euo pipefail
-          grep -q '\[agentgateway\] not enabled on this machine' \
+          grep -q '\[agentgateway\] needs litellm and omnigent' \
             /tmp/rendered/run_after_62_agentgateway.sh || {
-            echo "ERROR: agentgateway hook does not skip without its data key" >&2; exit 1; }
+            echo "ERROR: agentgateway hook does not skip without both services" >&2; exit 1; }
 
-          printf '{"agentgateway":true}' > /tmp/ovr-ag.json
+          # Half the pair is not enough: the gate is an AND, and a machine with
+          # only one of them must not get the proxy.
+          printf '{"litellm":true}' > /tmp/ovr-ag-half.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-ag-half.json \
+            < .chezmoiscripts/run_after_62_agentgateway.sh.tmpl > /tmp/ag-half.sh
+          grep -q 'needs litellm and omnigent' /tmp/ag-half.sh || {
+            echo "ERROR: agentgateway enabled with only litellm" >&2; exit 1; }
+
+          printf '{"litellm":true,"omnigent":true}' > /tmp/ovr-ag.json
           chezmoi execute-template --source . --override-data-file /tmp/ovr-ag.json \
             < private_dot_config/agentgateway/private_config.yaml.tmpl > /tmp/ag.yaml
           chezmoi execute-template --source . --override-data-file /tmp/ovr-ag.json \

@@ -69,16 +69,18 @@ check_setup_scripts_ran() {
     }
 }
 
-# Gated services deploy only where the data key is set; the hooks always run, so
-# the files are what prove the gate.
+# agentgateway deploys only where both litellm and omnigent are present; the hook
+# always runs, so the log line and the absent files together prove the gate.
 check_agentgateway_absent() {
-    echo "=== agentgateway stays off without its data key ==="
+    echo "=== agentgateway stays off without litellm and omnigent ==="
+    grep -q "\[agentgateway\] needs litellm and omnigent, skipping" /tmp/init.log || {
+        echo "ERROR: agentgateway hook did not skip without both services" >&2; exit 1; }
     if [ -e "$TEST_HOME/.config/agentgateway" ]; then
-        echo "ERROR: ~/.config/agentgateway exists without data agentgateway = true" >&2
+        echo "ERROR: ~/.config/agentgateway exists without litellm and omnigent" >&2
         exit 1
     fi
     if [ -e "$TEST_HOME/.config/systemd/user/agentgateway.service" ]; then
-        echo "ERROR: agentgateway unit deployed without data agentgateway = true" >&2
+        echo "ERROR: agentgateway unit deployed without litellm and omnigent" >&2
         exit 1
     fi
     # The gate hides the service, not the tool: the pin still has to reach the
