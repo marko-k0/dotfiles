@@ -489,11 +489,21 @@ not expect, check with `type -p <tool>`.
 ### Go workspace layout
 
 `GOPATH` is `~/Dev/go`, so the module cache and `go install` output live with the
-code. Fish exports it for `$GOPATH/bin` on `PATH`, but that is not enough on its
-own: `go` is linked into `/usr/local/bin` as a real binary, so scripts, systemd
-units and GUI editors never see the variable or mise's `[env]`. The mise hook
-therefore runs `go env -w GOPATH=$HOME/Dev/go`, and `~/.config/go/env` (Go's own
-interface, left unmanaged) is what every invocation reads.
+code. That holds for anything that runs the linked binary: `go` is a real binary
+in `/usr/local/bin`, so scripts, systemd units and GUI editors never see fish's
+variables or mise's `[env]`, and the mise hook therefore runs
+`go env -w GOPATH=$HOME/Dev/go`, writing `~/.config/go/env` (Go's own interface,
+left unmanaged) where every invocation reads it. `GOBIN` is not written there, so
+installed programs fall back to `$GOPATH/bin`, which is the directory fish puts
+on `PATH`.
+
+**Exception: a mise-activated shell.** Activation puts mise's shims *and* its own
+`GOPATH`/`GOBIN` exports (`<mise install>/packages` and `<mise install>/bin`)
+ahead of everything else, and the shim re-exports them for the process it starts,
+so `go install` there lands in mise's install dir and the module cache in mise's
+packages dir. Setting `GOPATH`/`GOBIN` in the shell cannot override that. In
+those shells use the linked binary (`/usr/local/bin/go install ...`) when the
+workspace matters, or accept mise's own directories.
 
 ### Migrating from the previous setup
 
