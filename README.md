@@ -40,6 +40,7 @@ newer one. Everything else happens inside chezmoi:
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
 | `run_once_after_20_nvim_plugins.sh` | headless `Lazy! sync` |
+| `run_after_65_omnigent.sh.tmpl` | keeps the pinned omnigent uv tool installed (only where data `omnigent = true`) |
 | `run_once_after_30_claude.sh` | Claude Code |
 | `run_once_after_50_vpn.sh` | Tailscale + NordVPN (Raspbian only) |
 | `run_onchange_55_shell.sh` | fish as login shell |
@@ -226,8 +227,8 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 
 Some things belong on exactly one machine. Same rule as everywhere else in this
 repo: the files live in the source tree, and chezmoi data decides whether they
-are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
-only).
+are used. Three so far, all currently `ovh0` only: the WARP proxy, the local
+model gateway (litellm) and the omnigent agent host.
 
 ### WARP proxy
 
@@ -363,6 +364,47 @@ ignored), then `sudo systemctl disable --now litellm-gateway.service`,
 `sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
 (which also discards `db_password.txt`, so recreate the container if you keep
 it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
+
+### Omnigent agent host
+
+`omnigent` is the agent host behind the web UI and the ACP harnesses. Only
+`config.yaml` (and its `db_check.py` helper) is managed; `chat.db`, `artifacts/`,
+`daemons/` and `cache/` are runtime state and stay untouched.
+
+```toml
+[data]
+omnigent = true
+omnigent_host_name = "ovh0"
+omnigent_host_id = "0123456789abcdef0123456789abcdef"   # 32-char hex, one per machine
+omnigent_origins = ["http://localhost:6767", "http://127.0.0.1:6767", "https://ovh0.tale-bowfin.ts.net"]
+```
+
+`omnigent_host_id` is required on purpose: omnigent writes a generated identity
+into `config.yaml` when `host:` is missing, and a managed file that the app
+writes to shows up as permanent chezmoi drift. The litellm virtual key is read
+from `$LITELLM_API_KEY` (put it in `~/.config/fish/secrets.fish`, which chezmoi
+ignores) instead of being a literal in the repo. `omnigent_origins` also renders
+`OMNIGENT_WS_ALLOWED_ORIGINS` into the fish config, which is what the server's
+CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
+
+Moving it to another machine means a new `omnigent_host_id` and that machine's
+hostname in `omnigent_origins`.
+
+**SQLite.** `chat.db` is SQLite, and omnigent already sets, per connection,
+`journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=20000` and
+`foreign_keys=ON` (checked in `omnigent/db/utils.py`). That is the recommended
+baseline. `cache_size`, `temp_store` and `mmap_size` are **not** set and cannot
+be set from outside: they are per-connection PRAGMAs with no config or env knob,
+so tuning them needs an upstream change. What is available locally is data, not
+pragmas -- on this host nearly the whole file is `conversation_items` plus its
+FTS index, with zero free pages, so `VACUUM` reclaims nothing and retention is
+the only real lever.
+
+```bash
+~/.omnigent/db_check.py              # size, free pages, largest tables, backup files
+~/.omnigent/db_check.py --optimize   # refresh planner stats (safe while running)
+~/.omnigent/db_check.py --vacuum     # reclaim free pages (needs the server stopped)
+```
 
 ## What's included
 
@@ -702,6 +744,7 @@ dotfiles/
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
 │   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
+│   ├── run_after_65_omnigent.sh.tmpl # omnigent uv tool (data omnigent)
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
 ├── dot_tmux.conf                    # ~/.tmux.conf
@@ -718,6 +761,9 @@ dotfiles/
 │   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
 │                                    # assets installed into /etc by hooks)
 ├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
+├── private_dot_omnigent/            # ~/.omnigent (gated: data omnigent)
+│   ├── private_config.yaml.tmpl     #   config.yaml (identity + origins from data)
+│   └── executable_db_check.py       #   chat.db report / optimize / vacuum
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
 └── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,

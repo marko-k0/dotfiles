@@ -15,5 +15,9 @@ update.sh
 {{ if not (and (hasKey . "litellm") .litellm) }}.litellm
 .local/share/dotfiles/litellm-gateway.service
 {{ end }}
+{{ if not (and (hasKey . "omnigent") .omnigent) }}.omnigent
+.omnigent/config.yaml
+.omnigent/db_check.py
+{{ end }}
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
 {{ end }}
