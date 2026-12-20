@@ -489,11 +489,24 @@ not expect, check with `type -p <tool>`.
 ### Go workspace layout
 
 `GOPATH` is `~/Dev/go`, not the `~/go` default: the module cache and
-`go install` output belong with the code rather than next to it. It is set in
-two places that must agree, `~/.config/mise/config.toml` (`[env]`, so hooks,
-`mise x` and editors see it) and the fish config (so `$GOPATH/bin` reaches
-`PATH`). `GOBIN` is unset on purpose: mise's `core:go` backend already points it
-at its own install directory for the pinned toolchain.
+`go install` output belong with the code rather than next to it.
+
+Two things set it, because neither reaches every caller on its own:
+
+- the mise hook runs `go env -w GOPATH=$HOME/Dev/go`, which lands in
+  `~/.config/go/env`. Go reads that file on every invocation, so scripts, GUI
+  editors and systemd units agree even though they see no shell variable and no
+  mise `[env]`. The file is deliberately unmanaged, so `go env -w` stays usable
+  without showing up as chezmoi drift.
+- the fish config sets `GOPATH` so `$GOPATH/bin` reaches `PATH`.
+
+`GOBIN` stays unset: mise's `core:go` backend already points it at its own
+install directory for the pinned toolchain. Check the effective value the way a
+non-fish process sees it:
+
+```bash
+env -u GOPATH go env GOPATH     # /home/<you>/Dev/go
+```
 
 ### Migrating from the previous setup
 

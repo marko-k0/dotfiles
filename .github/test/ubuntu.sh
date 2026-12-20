@@ -34,6 +34,7 @@ run_init_as_tester
 check_setup_scripts_ran
 
 check_core_binaries
+check_go_gopath
 # fzf and neovim come from mise, not from apt
 if dpkg -l fzf neovim 2>/dev/null | grep '^ii' >/dev/null; then
     echo "ERROR: fzf/neovim should be mise-managed, not apt-installed" >&2; exit 1
