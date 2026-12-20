@@ -258,6 +258,28 @@ with `sudo pacman -Rns cloudflare-warp-bin`.
 Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
 and remove the package.
 
+### Secret materialization for gated services
+
+Values for machine-gated services are materialized from an encrypted local
+config into the files those services read; see
+`~/.local/share/secret-sync/README.md` after `chezmoi apply`.
+
+Enable on a machine by adding both data keys to `.chezmoidata/data.toml` (or
+your machine's data file):
+
+    [data]
+        secret_sync = true
+        secret_machine = "example-host"   # must match a [machines.*] section
+                                          # in the encrypted config
+
+`chezmoi apply` then installs the tool and runs the hook, which only VERIFIES
+(offline) that targets exist, have the right modes and contain the declared
+keys. Syncing is always explicit and manual:
+
+    ~/.local/share/secret-sync/sync.py sync --machine example-host
+
+Nothing is fetched or written during `chezmoi apply`.
+
 ## What's included
 
 - **Fish shell** - Vi mode, Tide prompt, fzf integration, git aliases

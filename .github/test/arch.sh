@@ -47,6 +47,7 @@ check_pinned_versions
 check_mise_tools_resolve
 check_kubectl_plugins
 check_diagnostics_present
+check_gated_absence
 
 pacman -Qi fish tmux >/dev/null
 

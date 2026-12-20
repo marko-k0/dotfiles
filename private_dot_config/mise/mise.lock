@@ -49,6 +49,46 @@ checksum_source = "mise-versions"
 url = "https://github.com/ahmetb/kubectl-tree/releases/download/v0.6.0/kubectl-tree_v0.6.0_windows_amd64.tar.gz"
 url_api = "https://api.github.com/repos/ahmetb/kubectl-tree/releases/assets/380728246"
 
+[[tools."aqua:bitwarden/sdk-sm"]]
+version = "1.0.0"
+backend = "aqua:bitwarden/sdk-sm"
+specifiers = ["1.0.0"]
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-arm64"]
+checksum = "sha256:20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116607"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-arm64-musl"]
+checksum = "sha256:20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116607"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-x64"]
+checksum = "sha256:9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116605"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-x64-musl"]
+checksum = "sha256:9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116605"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.macos-arm64"]
+checksum = "sha256:5dd716878e5627220aa254cbe4e41e978f226f72d9117fc195046709db363e20"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-apple-darwin-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116595"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.macos-x64"]
+checksum = "sha256:7e06cbc0f3543dd68585a22bf1ce09eca1d413322aa22554a713cf97de60495a"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-apple-darwin-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116591"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.windows-x64"]
+checksum = "sha256:69b8d0fb2facc8cec4dd2b8157a3496ecaaa376ee1b0fd822012192ce7437505"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-pc-windows-msvc-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116600"
+
 [[tools."aqua:cilium/cilium-cli"]]
 version = "0.20.3"
 backend = "aqua:cilium/cilium-cli"

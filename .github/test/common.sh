@@ -421,6 +421,30 @@ check_diagnostics_present() {
     done
 }
 
+# init.sh runs with no [data] keys: the gated secret-sync directory must not
+# be managed anywhere, and the hook (which renders in its disabled branch)
+# must not reference the tool.
+check_gated_absence() {
+    local home="$TEST_HOME"
+    if [ -e "$home/.local/share/secret-sync" ]; then
+        echo "ERROR: secret-sync directory managed without its data key" >&2
+        exit 1
+    fi
+    # chezmoi executes scripts from the source state; it never writes them to
+    # $HOME, so assert the rendered disabled branch via execute-template
+    local rendered
+    rendered="$("$TEST_HOME/.local/bin/chezmoi" execute-template < "$REPO/.chezmoiscripts/run_after_58_local_store.sh.tmpl")"
+    if ! grep -q 'disabled on this machine' <<< "$rendered"; then
+        echo "ERROR: hook did not render its disabled branch" >&2
+        exit 1
+    fi
+    if grep -q -- '--verify' <<< "$rendered"; then
+        echo "ERROR: disabled branch references the tool" >&2
+        exit 1
+    fi
+    echo "gated absence: secret-sync not managed; hook renders disabled"
+}
+
 # Re-run bootstrap: init.sh documents itself as always-safe to re-run, so CI
 # must hold it to that. Regression guard for the grep -vE/set -e abort.
 check_init_rerun_is_safe() {

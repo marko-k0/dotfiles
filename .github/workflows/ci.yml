@@ -131,6 +131,69 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Secret materialization for gated services"
+        # The tool is plaintext so CI can test it; the mapping stays encrypted.
+        # Compile check + pytest suite (unit + e2e, fake backend, ~5s) + the
+        # original inline stubbed-backend e2e.
+        run: |
+          set -euo pipefail
+          TOOL=private_dot_local/share/secret-sync/executable_sync.py
+          # compile check without dropping a __pycache__ dir in the checkout
+          python3 -c 'import py_compile,sys,tempfile,os; td=tempfile.mkdtemp(); py_compile.compile(sys.argv[1], cfile=os.path.join(td,"x.pyc"), doraise=True)' "$TOOL"
+          mise x uv@0.12.23 -- uv run --with pytest pytest tests/ -q
+          # fixture: fake CLI emitting a listing with synthetic keys/values
+          FIX=$(mktemp -d); chmod 700 "$FIX"
+          trap 'rm -rf "$FIX"' EXIT
+          cat > "$FIX/fake-cli" <<'EOF'
+          #!/bin/bash
+          cat "$(dirname "$0")/fixture.json"
+          EOF
+          chmod +x "$FIX/fake-cli"
+          cat > "$FIX/fixture.json" <<'EOF'
+          [
+            {"key":"EXAMPLE_KEY","id":"id-1111","value":"alpha-1"},
+            {"key":"ANOTHER_KEY","id":"id-9999","value":"gamma-3"}
+          ]
+          EOF
+          cat > "$FIX/config.toml" <<EOF
+          [machines.testbox]
+          keys = ["EXAMPLE_KEY", "ANOTHER_KEY"]
+
+          [keys.EXAMPLE_KEY]
+          secret = "EXAMPLE_KEY"
+          files  = ["$FIX/home/.config/example/env"]
+
+          [keys.ANOTHER_KEY]
+          secret = "id-9999"
+          files  = ["$FIX/home/example/raw.txt"]
+          format = "raw"
+          mode   = "600"
+          EOF
+          mkdir -p "$FIX/home/.config/example"
+          XDG_STATE_HOME="$FIX/state" SYNC_FAKE_CLI="$FIX/fake-cli" \
+            "$TOOL" sync --config "$FIX/config.toml" --machine testbox
+          grep -q '^EXAMPLE_KEY=alpha-1$' "$FIX/home/.config/example/env"
+          grep -q '^gamma-3$' "$FIX/home/example/raw.txt"
+          # --check with drift: flip the stored value server-side
+          sed -i 's/alpha-1/drift-9/' "$FIX/fixture.json"
+          if XDG_STATE_HOME="$FIX/state" SYNC_FAKE_CLI="$FIX/fake-cli" \
+              "$TOOL" --check --config "$FIX/config.toml" --machine testbox 2>/dev/null; then
+            echo "ERROR: --check missed drift" >&2; exit 1
+          fi
+          grep -q '^EXAMPLE_KEY=alpha-1$' "$FIX/home/.config/example/env"  # no write on --check
+          # --verify failures: missing key, wrong mode
+          sed -i '/^EXAMPLE_KEY=/d' "$FIX/home/.config/example/env"
+          if XDG_STATE_HOME="$FIX/state" \
+              "$TOOL" --verify --config "$FIX/config.toml" --machine testbox 2>/dev/null; then
+            echo "ERROR: --verify missed missing key" >&2; exit 1
+          fi
+          printf 'EXAMPLE_KEY=alpha-1\n' >> "$FIX/home/.config/example/env"
+          chmod 644 "$FIX/home/.config/example/env"
+          if XDG_STATE_HOME="$FIX/state" \
+              "$TOOL" --verify --config "$FIX/config.toml" --machine testbox 2>/dev/null; then
+            echo "ERROR: --verify missed wrong mode" >&2; exit 1
+          fi
+          echo "secret-sync CI checks: OK"
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

@@ -1,0 +1,29 @@
+{{- if hasKey . "secret_sync"
+}}#!/bin/bash
+# Materialized-value check for machine-gated services.
+#
+# Gated on the data key; renders nothing (chezmoi applies only managed files)
+# elsewhere. This hook NEVER syncs: it runs the offline verification only, so
+# a normal `chezmoi apply` performs zero network calls and zero writes from
+# the tool. When something is missing it prints exactly one command to run.
+set -euo pipefail
+TOOL="$HOME/.local/share/secret-sync/sync.py"
+[ -x "$TOOL" ] || {
+    echo "==> [local-store] tool not present; nothing to verify"
+    exit 0
+}
+{{- if hasKey . "secret_machine" }}
+if "$TOOL" --verify --machine {{ .secret_machine | quote }}; then
+    :
+else
+    echo "==> [local-store] verification failed; run the printed command"
+    exit 1
+fi
+{{- else }}
+echo "==> [local-store] no machine configured; skipping verification"
+{{- end }}
+{{- else }}#!/bin/bash
+# disabled on this machine
+exit 0
+{{- end }}
+

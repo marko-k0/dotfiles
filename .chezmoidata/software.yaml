@@ -150,6 +150,7 @@ mise:
     kube-score: "1.20.0"
     trivy: "0.76.2"
     sloth: "0.12.0"
+    "aqua:bitwarden/sdk-sm": "1.0.0"   # machine-account CLI (bws) for the secret-sync tool
 
 packages:
   # apt-get list (Ubuntu, Debian and derivatives)

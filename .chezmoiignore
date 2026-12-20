@@ -8,6 +8,9 @@ LICENSE
 init.sh
 lock.sh
 update.sh
+tests
 .config/fish/secrets.fish
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
+{{ end }}
+{{ if not (hasKey . "secret_sync") }}.local/share/secret-sync
 {{ end }}

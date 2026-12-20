@@ -61,6 +61,7 @@ check_pinned_versions
 check_mise_tools_resolve
 check_kubectl_plugins
 check_diagnostics_present
+check_gated_absence
 
 # Both documented entry points must work end to end (not just shellcheck):
 # re-running the bootstrap and refreshing tooling/plugins.
