@@ -21,6 +21,18 @@ mise:
   # init.sh), because chezmoi has to exist before any data file can be read.
   mise_version: "2026.12.7"
 
+  # Bootstrap policy for the hook: where mise itself comes from, and how tolerant
+  # a flaky download should be. Not mise settings -- these are inputs to
+  # run_after_05_mise.sh, kept here so the hook carries no policy of its own.
+  installer_url: "https://mise.run"
+  install_retries: 3
+  retry_delay_seconds: 5
+
+  # mise exports GOBIN=<install>/bin for the core:go backend and puts that dir
+  # on PATH but never creates it (the toolchain unpacks into <install>/go/bin),
+  # so PATH scanners such as `kubectl plugin list` warn about an unreadable dir.
+  create_gobin_dir: true
+
   # Verification switches, explicit so a future mise default cannot weaken
   # them silently. mise implements these itself (no cosign binary needed).
   settings:
