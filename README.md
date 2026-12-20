@@ -111,6 +111,13 @@ snippet above for readability:
   `mtr`, `iftop`, `nmap`, `lsof`, `strace`, `iotop`, `bpftrace`, `sysstat`
   (`sar`/`iostat`/`mpstat`), `perf`, plus `conntrack`, `socat`, `stress-ng`,
   `iperf3`, `hping3`, `tree`
+- **remote access** (distro): `mosh` (roaming/intermittent-link shell; needs
+  UDP `60000-61000` open toward the host) and `tailscale` (mesh VPN). On
+  Ubuntu/Debian the `tailscale` package comes from `pkgs.tailscale.com`,
+  which the bootstrap adds via `.chezmoiscripts/run_once_before_20_tailscale_repo.sh`
+  (Arch has it in `extra/`). `tailscaled` is then enabled and started by
+  `.chezmoiscripts/run_once_after_45_tailscale.sh`; join with
+  `sudo tailscale up`
 
 `perf` comes from `linux-tools-generic` on Ubuntu, i.e. the archive's newest
 kernel tools rather than the running kernel. On a host whose kernel is older
@@ -251,7 +258,7 @@ and remove the package.
 - **Neovim** - LazyVim with the gruvbox-material theme, LSP, Copilot, codecompanion, DAP debugging
 - **Tmux** - Powerline status bar, vim-style navigation, clipboard integration
 - **Kitty** - Gruvbox Dark Soft theme, custom tab bar
-- **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`)
+- **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`), plus remote access (`mosh`, `tailscale`)
 
 ### Neovim plugins
 

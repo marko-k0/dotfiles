@@ -28,6 +28,24 @@ tool_pin() {
         | sed 's/.*"\([^"]*\)"[[:space:]]*$/\1/'
 }
 
+# software.yaml lists tailscale, whose apt package lives on
+# pkgs.tailscale.com; the bootstrap repo hook skips under DOTFILES_CI, so the
+# ubuntu test provisioner must reproduce it (same apt line as the hook).
+tailscale_repo_for_ci() {
+    local codename=""
+    if [ -r /etc/os-release ]; then
+        # shellcheck source=/dev/null  # runtime file, nothing to follow
+        . /etc/os-release
+        codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+    fi
+    [ -n "$codename" ] || { echo "ERROR: no distro codename for tailscale repo" >&2; exit 1; }
+    curl -fsSL --retry 3 --max-time 30 \
+        -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+        "https://pkgs.tailscale.com/stable/ubuntu/$codename.noarmor.gpg"
+    echo "deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu $codename main" \
+        > /etc/apt/sources.list.d/tailscale.list
+}
+
 run_init_as_tester() {
     echo "=== Running init.sh as tester ==="
     su tester -c "HOME=$TEST_HOME bash $REPO/init.sh" 2>&1 | tee /tmp/init.log
@@ -380,6 +398,15 @@ check_diagnostics_present() {
         tcpdump mtr iftop nmap lsof strace iotop sar ss ip perf df du ps vmstat; do
         command -v "$b" >/dev/null || {
             echo "ERROR: missing diagnostic tool: $b" >&2
+            exit 1
+        }
+    done
+    # shipped via packages.* on every distro (mosh-server comes with mosh;
+    # tailscaled with tailscale). mosh-server is what a client actually dials,
+    # so it is the binary worth asserting, not just mosh(1).
+    for b in mosh mosh-server tailscale tailscaled; do
+        command -v "$b" >/dev/null || {
+            echo "ERROR: missing mosh/tailscale binary: $b" >&2
             exit 1
         }
     done

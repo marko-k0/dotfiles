@@ -170,6 +170,13 @@ packages:
     - strace
     - iotop
     - sysstat          # sar, iostat, mpstat
+    - mosh             # mobile shell; needs UDP 60000-61000 to reach the host
+    # tailscale comes from pkgs.tailscale.com, NOT the distro archives: this
+    # name resolves only after run_once_before_20_tailscale_repo.sh adds that
+    # repository (same pattern as Cloudflare WARP's apt repo, see services
+    # below). The hook skips in CI (DOTFILES_CI), so the CI containers install
+    # tailscale from a repo stage they create themselves in the test scripts.
+    - tailscale        # mesh VPN daemon (tailscaled); hook enables at boot
     - iproute2         # ip, ss
     - procps           # ps, vmstat, top
     - util-linux       # dmesg
@@ -203,6 +210,8 @@ packages:
     - strace
     - iotop
     - sysstat
+    - mosh
+    - tailscale        # official Arch repo since 2021 (no AUR needed)
     - iproute2
     - procps-ng
     - util-linux
