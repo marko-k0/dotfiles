@@ -22,6 +22,10 @@ gai_config_prefer_ipv4
 
 apt-get update -qq
 apt-get install -y sudo git curl >/dev/null
+# tailscale is declared in software.yaml but lives on pkgs.tailscale.com, and
+# the bootstrap repo hook skips in CI, so provision it here (before `apt-get
+# update` runs again inside init.sh's packages hook).
+tailscale_repo_for_ci
 useradd -m -s /bin/bash tester
 echo "tester ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/tester
 chmod 440 /etc/sudoers.d/tester
