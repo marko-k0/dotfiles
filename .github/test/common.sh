@@ -69,6 +69,27 @@ check_setup_scripts_ran() {
     }
 }
 
+# Gated services deploy only where the data key is set; the hooks always run, so
+# the files are what prove the gate.
+check_agentgateway_absent() {
+    echo "=== agentgateway stays off without its data key ==="
+    if [ -e "$TEST_HOME/.config/agentgateway" ]; then
+        echo "ERROR: ~/.config/agentgateway exists without data agentgateway = true" >&2
+        exit 1
+    fi
+    if [ -e "$TEST_HOME/.config/systemd/user/agentgateway.service" ]; then
+        echo "ERROR: agentgateway unit deployed without data agentgateway = true" >&2
+        exit 1
+    fi
+    # The gate hides the service, not the tool: the pin still has to reach the
+    # global link dir, which is what proves the data file (and the link_tool
+    # fallback for a namespaced aqua id) works end to end.
+    if [ ! -x /usr/local/bin/agentgateway ]; then
+        echo "ERROR: agentgateway pin did not reach /usr/local/bin" >&2
+        exit 1
+    fi
+}
+
 check_core_binaries() {
     echo "=== Assertions ==="
     # Hybrid mode: go is a real binary in /usr/local/bin (no shims, no mise)

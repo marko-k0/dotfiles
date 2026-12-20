@@ -32,6 +32,7 @@ chmod 440 /etc/sudoers.d/tester
 
 run_init_as_tester
 check_setup_scripts_ran
+check_agentgateway_absent
 
 check_core_binaries
 # fzf and neovim come from mise, not from apt

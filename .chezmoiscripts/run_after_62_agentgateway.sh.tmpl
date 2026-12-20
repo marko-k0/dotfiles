@@ -1,0 +1,53 @@
+#!/bin/bash
+# agentgateway: reconcile the loopback MCP credential proxy.
+#
+# Deployed only on machines that opted in with chezmoi data `agentgateway = true`:
+# that is what makes ~/.config/agentgateway/config.yaml exist. (.chezmoiignore
+# cannot gate scripts, so the check is here.)
+#
+# This is a PARTIAL deploy on purpose: the upstream credential is still a
+# placeholder in the rendered config, and until it is replaced the service must
+# not run (it would start and then fail every upstream call). The hook says so
+# and leaves the unit stopped. Once the secret materializer writes the real
+# value, the same hook starts it with no change here.
+set -euo pipefail
+log()  { echo "==> [agentgateway] $*"; }
+warn() { echo "WARNING: [agentgateway] $*" >&2; }
+
+AG_CONFIG="$HOME/.config/agentgateway/config.yaml"
+AG_BIN="/usr/local/bin/agentgateway"
+
+if [ ! -f "$AG_CONFIG" ]; then
+    # echo, not log(): CI asserts this exact line from outside the script.
+    echo "==> [agentgateway] not enabled on this machine, skipping"
+    exit 0
+fi
+
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+    log "no systemd user session: nothing to reconcile"
+    exit 0
+fi
+
+systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed"
+
+if grep -q 'REPLACE_WITH_SECRET' "$AG_CONFIG"; then
+    # Stale unit from a hand-written setup would otherwise keep running with a
+    # config chezmoi just replaced.
+    systemctl --user stop agentgateway.service >/dev/null 2>&1 || true
+    warn "config still carries the placeholder credential; service left stopped"
+    warn "wire the credential first (see the TODOs in the rendered config)"
+    exit 0
+fi
+
+if [ ! -x "$AG_BIN" ]; then
+    warn "${AG_BIN} missing; run the mise hook first"
+    exit 0
+fi
+
+systemctl --user enable agentgateway.service >/dev/null 2>&1 \
+    || warn "could not enable agentgateway.service"
+if systemctl --user restart agentgateway.service; then
+    log "active on 127.0.0.1:{{ .services.agentgateway.port }}"
+else
+    warn "restart failed; see systemctl --user status agentgateway.service"
+fi

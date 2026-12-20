@@ -1,0 +1,20 @@
+[Unit]
+Description=agentgateway - loopback MCP credential proxy
+Documentation=file://%h/.config/agentgateway/config.yaml
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# %h/.config/agentgateway is the only path it writes to (storage is readOnly in
+# the config, but the binary still touches its own directory), and it only needs
+# user-level networking.
+ExecStart=/usr/local/bin/agentgateway -f %h/.config/agentgateway/config.yaml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/agentgateway
+
+[Install]
+WantedBy=default.target
