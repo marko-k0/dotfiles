@@ -114,7 +114,7 @@ snippet above for readability:
 - **remote access** (distro): `mosh` (roaming/intermittent-link shell; needs
   UDP `60000-61000` open toward the host) and `tailscale` (mesh VPN). On
   Ubuntu/Debian the `tailscale` package comes from `pkgs.tailscale.com`,
-  which the bootstrap adds via `.chezmoiscripts/run_once_before_10_tailscale_repo.sh`
+  which the bootstrap adds via `.chezmoiscripts/run_once_before_20_tailscale_repo.sh`
   (Arch has it in `extra/`). `tailscaled` is then enabled and started by
   `.chezmoiscripts/run_once_after_45_tailscale.sh`; join with
   `sudo tailscale up`

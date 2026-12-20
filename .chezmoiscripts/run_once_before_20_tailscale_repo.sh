@@ -1,13 +1,35 @@
 #!/bin/bash
-# Tailscale bootstrap, run BEFORE the packages hook (run_once_before_):
-# the apt list in software.yaml declares `tailscale`, but that package only
-# exists after this hook adds pkgs.tailscale.com (no distro archive carries
-# it; Arch gets it from extra/ and needs nothing here). Mirrors the
-# cloudflare-warp repository setup in run_after_15_warp_proxy.sh.tmpl.
+# Tailscale bootstrap, runs BEFORE the packages hook. chezmoi executes
+# run_once_before_ scripts in lexical order and "00_packages" sorts before
+# "20_tailscale_repo", so the repo exists when the packages hook runs its
+# apt-get install. The apt list in software.yaml declares `tailscale`, but
+# that package only exists after this hook adds pkgs.tailscale.com (no
+# distro archive carries it; Arch gets it from extra/ and needs nothing
+# here). Mirrors the cloudflare-warp repository setup in
+# run_after_15_warp_proxy.sh.tmpl.
 # Runs once; all steps are no-ops once the repo is present.
 # Joining the tailnet stays manual and per machine: sudo tailscale up
 set -euo pipefail
 log() { echo "==> [tailscale] $*"; }
+
+os_id=""
+codename=""
+if [ -r /etc/os-release ]; then
+    # shellcheck source=/dev/null  # runtime file, nothing to follow
+    . /etc/os-release
+    os_id="${ID:-}"
+    codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+fi
+
+# Raspbian keeps its own VPN setup (run_once_after_50_vpn.sh installs
+# tailscale from the upstream installer). software.yaml also lists no
+# tailscale there, so skip cleanly and leave that path in charge.
+case "$os_id" in
+    raspbian|raspios)
+        log "Raspbian: the vpn hook owns tailscale here, skipping"
+        exit 0
+        ;;
+esac
 
 # CI containers run the same init flow; adding a third-party apt repo there
 # both slows every run and tests Tailscale's CDN more than our repo. CI
@@ -35,12 +57,6 @@ log "adding the Tailscale apt repository"
 SUDO=""
 [ "$(id -u)" -eq 0 ] || SUDO="sudo"
 
-codename=""
-if [ -r /etc/os-release ]; then
-    # shellcheck source=/dev/null  # runtime file, nothing to follow
-    . /etc/os-release
-    codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
-fi
 [ -n "$codename" ] || {
     echo "ERROR: [tailscale] cannot determine the distro codename for the apt line" >&2
     exit 1
@@ -59,4 +75,4 @@ echo "deb [signed-by=$KEYRING] https://pkgs.tailscale.com/stable/ubuntu $codenam
     | $SUDO tee "$LIST" >/dev/null
 $SUDO chmod 0644 "$LIST"
 
-log "tailscale repository added; run_once_before_00_packages.sh installs the package next"
+log "tailscale repository added; the packages hook installs the package next"

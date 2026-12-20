@@ -9,8 +9,11 @@ log() { echo "==> [tailscale] $*"; }
 command -v tailscaled >/dev/null 2>&1 || { log "tailscaled not installed, skipping"; exit 0; }
 command -v systemctl >/dev/null 2>&1 || { log "no systemctl, skipping"; exit 0; }
 
-# systemd is not guaranteed inside containers/WSL1; skip instead of failing.
-if ! systemctl is-system-running >/dev/null 2>&1; then
+# Ask whether PID 1 is systemd, NOT whether the system is healthy:
+# is-system-running reports degraded (nonzero exit) when any unrelated unit
+# failed, which must not block enabling tailscaled. A missing /run/systemd/
+# system means no systemd at all (containers, WSL1): skip there.
+if [ ! -d /run/systemd/system ]; then
     log "systemd not active, skipping"
     exit 0
 fi
