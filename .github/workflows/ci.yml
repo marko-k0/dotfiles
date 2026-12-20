@@ -131,6 +131,115 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Machine-gated service: local litellm gateway"
+        # Same idea as the WARP step: the default render above exercises the
+        # disabled branch. Render the enabled branch from the data key, then
+        # check the rendered service surface: ports and pins come from
+        # .chezmoidata, and no credential may ever be a literal here.
+        run: |
+          set -euo pipefail
+          grep -q '\[litellm\] not enabled on this machine' \
+            /tmp/rendered/run_after_60_litellm.sh || {
+            echo "ERROR: litellm hook does not skip without its data key" >&2; exit 1; }
+
+          printf '{"litellm":true}' > /tmp/ovr-litellm.json
+          render() {
+            chezmoi execute-template --source . \
+              --override-data-file /tmp/ovr-litellm.json < "$1" > "$2"
+            if grep -q '{{' "$2"; then
+              echo "ERROR: unrendered template action in $1" >&2; exit 1
+            fi
+          }
+          render .chezmoiscripts/run_after_60_litellm.sh.tmpl \
+            /tmp/litellm-run_after_60_litellm.sh
+          render private_dot_litellm/executable_up.sh.tmpl /tmp/litellm-up.sh
+          mise x shellcheck@0.12.0 -- shellcheck -x \
+            /tmp/litellm-run_after_60_litellm.sh /tmp/litellm-up.sh
+
+          # Values must come from .chezmoidata/software.yaml, not be duplicated.
+          # \$ keeps the shell from expanding these: they are literal text that
+          # must appear in the rendered script (SC2016 is right to complain).
+          for pair in 'LITELLM_VERSION="1.104.0"' 'LITELLM_PYTHON="3.12"' \
+                      "litellm[proxy,extra-proxy]==\${LITELLM_VERSION}" \
+                      'master_key.txt'; do
+            grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
+              echo "ERROR: litellm hook is missing: ${pair}" >&2; exit 1; }
+          done
+          # The apply output must keep telling the user where the keys go.
+          for pair in 'NEARAI_API_KEY' 'DEEPINFRA_API_KEY' 'OPENROUTER_API_KEY' \
+                      'litellm/env' 'chezmoi never manages it'; do
+            grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
+              echo "ERROR: litellm hook lost its key-location hint: ${pair}" >&2
+              exit 1; }
+          done
+
+          for pair in "LL_PORT=\"\${LITELLM_PORT:-4000}\"" \
+                      "DB_PORT=\"\${LITELLM_DB_PORT:-5433}\"" \
+                      "DB_CONTAINER=\"\${LITELLM_DB_CONTAINER:-litellm-db}\"" \
+                      "DB_IMAGE=\"\${LITELLM_DB_IMAGE:-postgres:16-alpine}\""; do
+            grep -qF "$pair" /tmp/litellm-up.sh || {
+              echo "ERROR: litellm up.sh is missing: ${pair}" >&2; exit 1; }
+          done
+
+          # The proxy config: every model group survives, names are unique, the
+          # aliases point at groups that exist, and the master key is an env ref.
+          chezmoi execute-template --source . \
+            < private_dot_litellm/private_config.yaml.tmpl > /tmp/litellm-config.yaml
+          models="$(sed -n 's/^  - model_name: "\(.*\)"$/\1/p' /tmp/litellm-config.yaml)"
+          if [ "$(printf '%s\n' "$models" | wc -l)" -ne 22 ]; then
+            echo "ERROR: expected 22 model groups in the litellm config" >&2; exit 1
+          fi
+          if [ -n "$(printf '%s\n' "$models" | sort | uniq -d)" ]; then
+            echo "ERROR: duplicate model_name entries in the litellm config" >&2
+            printf '%s\n' "$models" | sort | uniq -d >&2
+            exit 1
+          fi
+          for name in 'Near/GLM-5.3-Flash' 'DeepInfra/DeepSeek-V4-Pro' \
+                      'OpenRouter/GPT-6-Luna'; do
+            grep -qxF "$name" <<< "$models" || {
+              echo "ERROR: litellm config lost the model group ${name}" >&2; exit 1; }
+          done
+          grep -qx '  master_key: os.environ/LITELLM_MASTER_KEY' \
+            /tmp/litellm-config.yaml || {
+            echo "ERROR: litellm master_key must come from the environment" >&2
+            exit 1
+          }
+          # Alias targets (right-hand side) must be real groups.
+          sed -n 's/^    "[^"]*": "\(.*\)"$/\1/p' /tmp/litellm-config.yaml \
+            | while read -r target; do
+                grep -qxF "$target" <<< "$models" || {
+                  echo "ERROR: alias points at unknown group ${target}" >&2
+                  exit 1
+                }
+              done
+          if grep -nE 'sk-[A-Za-z0-9]' /tmp/litellm-config.yaml; then
+            echo "ERROR: a literal key is in the litellm config" >&2; exit 1
+          fi
+
+          # The unit must point at the rendered up.sh, never at a caller's path.
+          grep -qx 'ExecStart=%h/.litellm/up.sh' \
+            private_dot_config/systemd/user/litellm-gateway.service || {
+            echo "ERROR: litellm unit does not run ~/.litellm/up.sh" >&2; exit 1; }
+
+          # Gating: ignored without the data key, managed with it. Render both
+          # states here: this step runs before the shared ignore render, so it
+          # cannot borrow that file.
+          chezmoi execute-template < .chezmoiignore > /tmp/ignore-litellm-off
+          chezmoi execute-template --override-data-file /tmp/ovr-litellm.json \
+            < .chezmoiignore > /tmp/ignore-litellm-on
+          if ! grep -qx '\.litellm' /tmp/ignore-litellm-off; then
+            echo "ERROR: ~/.litellm should be ignored without litellm = true" >&2
+            exit 1
+          fi
+          if grep -qx '\.litellm' /tmp/ignore-litellm-on; then
+            echo "ERROR: ~/.litellm should NOT be ignored when litellm = true" >&2
+            exit 1
+          fi
+          if ! grep -qx '\.config/systemd/user/litellm-gateway.service' \
+              /tmp/ignore-litellm-off; then
+            echo "ERROR: the unit should be ignored without litellm = true" >&2
+            exit 1
+          fi
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

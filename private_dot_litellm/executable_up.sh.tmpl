@@ -1,0 +1,197 @@
+#!/bin/bash
+# Bring up the local litellm gateway on THIS machine:
+#   1) PostgreSQL (docker container, loopback only) for virtual keys and logs
+#   2) litellm proxy on 127.0.0.1, with the upstreams declared in config.yaml
+#
+# Deployed only where chezmoi data `litellm = true` is set, which is what makes
+# ~/.litellm/config.yaml exist. Safe to run repeatedly; exits 0 when healthy.
+# The systemd user unit `litellm-gateway.service` calls exactly this script.
+#
+# litellm does not hot-reload its config, so when config.yaml is newer than the
+# running proxy the proxy is restarted to pick the change up. Otherwise an
+# already-running proxy is left untouched.
+#
+# Secrets never come from this file:
+#   - upstream keys: the first readable env file of ~/.litellm/env (dotenv,
+#     machine-local) and ~/.omnigent/env (kept for the agent host's install)
+#   - master key: $LITELLM_MASTER_KEY, else ~/.litellm/master_key.txt, which
+#     the chezmoi hook generates once per machine
+set -euo pipefail
+
+LL_DIR="${LITELLM_DIR:-$(cd "$(dirname "$0")" && pwd)}"
+LL_CONFIG="${LL_DIR}/config.yaml"
+LL_LOG="${LL_DIR}/proxy.log"
+LL_VKEY="${LITELLM_VKEY:-${LL_DIR}/vkey.txt}"
+DB_CONTAINER="${LITELLM_DB_CONTAINER:-{{ .services.litellm.database.container }}}"
+DB_PORT="${LITELLM_DB_PORT:-{{ .services.litellm.database.port }}}"
+DB_IMAGE="${LITELLM_DB_IMAGE:-{{ .services.litellm.database.image }}}"
+LL_PORT="${LITELLM_PORT:-{{ .services.litellm.port }}}"
+LL_PATTERN="litellm --config ${LL_CONFIG}"
+
+log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+warn() { printf 'WARN: %s\n' "$*" >&2; }
+
+if [ ! -r "$LL_CONFIG" ]; then
+    echo "ERROR: no litellm config at ${LL_CONFIG}" >&2
+    exit 1
+fi
+
+# Prefer the venv this repo manages (it has the generated prisma client), then
+# a litellm on PATH, then ~/.local/bin. systemd user units do not put
+# ~/.local/bin on PATH, so `command -v` alone is not enough there.
+resolve_bin() {
+    local cand
+    for cand in \
+        "${LL_DIR}/.venv/bin/litellm" \
+        "$(command -v litellm 2>/dev/null || true)" \
+        "$HOME/.local/bin/litellm"; do
+        if [ -n "$cand" ] && [ -x "$cand" ]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! LL_BIN="$(resolve_bin)"; then
+    echo "ERROR: litellm binary not found (install it with the chezmoi hook)" >&2
+    exit 1
+fi
+
+# Read one KEY=value without sourcing the file (it is not ours to execute).
+# Missing keys are reported later, not fatal: litellm only needs the keys the
+# configured models reference.
+read_key() {
+    local file="$1" key="$2"
+    [ -r "$file" ] || return 0
+    grep -oE "^[[:space:]]*${key}=.*" "$file" | head -1 | cut -d= -f2- | tr -d '"' || true
+}
+
+ENV_FILE=""
+for cand in "${LITELLM_ENV_FILE:-}" "$HOME/.litellm/env" "$HOME/.omnigent/env"; do
+    if [ -n "$cand" ] && [ -r "$cand" ]; then
+        ENV_FILE="$cand"
+        break
+    fi
+done
+
+MASTER_KEY="${LITELLM_MASTER_KEY:-}"
+if [ -z "$MASTER_KEY" ] && [ -r "${LL_DIR}/master_key.txt" ]; then
+    MASTER_KEY="$(tr -d '[:space:]' < "${LL_DIR}/master_key.txt")"
+fi
+if [ -z "$MASTER_KEY" ]; then
+    echo "ERROR: no litellm master key: set LITELLM_MASTER_KEY or run the chezmoi hook" >&2
+    exit 1
+fi
+
+# --- 1) PostgreSQL -----------------------------------------------------------
+# Optional: without docker (or with the daemon down) the proxy still serves
+# model traffic, but virtual keys and spend logs have nowhere to go.
+# No `docker ps --format` here on purpose: this file is a chezmoi template, so
+# Go-template braces would be eaten before the shell sees them.
+# `container ls -q --filter` answers the same question without braces.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    if [ -n "$(docker container ls --quiet --filter "name=^${DB_CONTAINER}$")" ]; then
+        log "postgres: already running ($DB_CONTAINER)"
+    else
+        if docker container inspect "$DB_CONTAINER" >/dev/null 2>&1; then
+            log "postgres: starting existing container"
+            docker start "$DB_CONTAINER" >/dev/null
+        else
+            log "postgres: creating container ($DB_IMAGE)"
+            docker run -d --name "$DB_CONTAINER" -p "127.0.0.1:${DB_PORT}:5432" \
+                -e POSTGRES_USER=litellm \
+                -e POSTGRES_PASSWORD=litellm \
+                -e POSTGRES_DB=litellm \
+                "$DB_IMAGE" >/dev/null
+        fi
+    fi
+
+    db_ready=0
+    for _ in $(seq 1 30); do
+        if docker exec "$DB_CONTAINER" pg_isready -U litellm >/dev/null 2>&1; then
+            log "postgres: ready"
+            db_ready=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$db_ready" -ne 1 ]; then
+        warn "postgres container ${DB_CONTAINER} did not become ready"
+    fi
+else
+    warn "docker unavailable: starting without a database (virtual keys disabled)"
+fi
+
+# --- 2) litellm --------------------------------------------------------------
+# Decide whether the proxy needs to be (re)started:
+#   - not running                                    -> start
+#   - config.yaml newer than the process start time  -> restart
+#   - otherwise                                      -> leave alone
+need_start=0
+LL_PID="$(pgrep -f "$LL_PATTERN" | head -1 || true)"
+if [ -n "$LL_PID" ]; then
+    cfg_mtime="$(stat -c %Y "$LL_CONFIG" 2>/dev/null || echo 0)"
+    proc_start="$(date -d "$(ps -o lstart= -p "$LL_PID" 2>/dev/null | sed 's/^ *//')" +%s 2>/dev/null || echo 0)"
+    if [ "${proc_start:-0}" -gt 0 ] && [ "${cfg_mtime:-0}" -gt "$proc_start" ]; then
+        log "litellm: config.yaml is newer than running process (pid ${LL_PID}), restarting"
+        pkill -f "$LL_PATTERN" 2>/dev/null || true
+        for _ in $(seq 1 30); do
+            pgrep -f "$LL_PATTERN" >/dev/null 2>&1 || break
+            sleep 1
+        done
+        need_start=1
+    else
+        log "litellm: already running (pid ${LL_PID}, config unchanged)"
+    fi
+else
+    need_start=1
+fi
+
+if [ "$need_start" -eq 1 ]; then
+    log "litellm: starting"
+    if [ -z "$ENV_FILE" ]; then
+        warn "no env file: upstream API keys will be empty"
+    else
+        log "litellm: reading upstream keys from ${ENV_FILE}"
+    fi
+    NEARAI_API_KEY=""
+    DEEPINFRA_API_KEY=""
+    OPENROUTER_API_KEY=""
+    if [ -n "$ENV_FILE" ]; then
+        NEARAI_API_KEY="$(read_key "$ENV_FILE" NEARAI_API_KEY)"
+        DEEPINFRA_API_KEY="$(read_key "$ENV_FILE" DEEPINFRA_API_KEY)"
+        OPENROUTER_API_KEY="$(read_key "$ENV_FILE" OPENROUTER_API_KEY)"
+    fi
+    export NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY
+    export LITELLM_MASTER_KEY="$MASTER_KEY"
+    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        export DATABASE_URL="postgresql://litellm:litellm@127.0.0.1:${DB_PORT}/litellm"
+    fi
+    nohup "$LL_BIN" --config "${LL_CONFIG}" \
+        --port "$LL_PORT" --host 127.0.0.1 >> "${LL_LOG}" 2>&1 &
+    disown
+
+    for _ in $(seq 1 60); do
+        if curl -sf "http://127.0.0.1:${LL_PORT}/health/readiness" >/dev/null 2>&1; then
+            log "litellm: ready"
+            break
+        fi
+        sleep 1
+    done
+fi
+
+# --- 3) Health summary -------------------------------------------------------
+VK="$(cat "${LL_VKEY}" 2>/dev/null || true)"
+if [ -n "$VK" ] && curl -sf -H "Authorization: Bearer ${VK}" \
+        "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1; then
+    log "OK: litellm serving models on :${LL_PORT}"
+    exit 0
+fi
+if curl -sf -H "Authorization: Bearer ${MASTER_KEY}" \
+        "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1; then
+    log "OK: litellm serving models on :${LL_PORT} (master key)"
+    exit 0
+fi
+echo "WARN: litellm health check failed, see ${LL_LOG}" >&2
+exit 1

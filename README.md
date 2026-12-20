@@ -35,6 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
+| `run_after_60_litellm.sh.tmpl` | local model gateway venv + systemd user unit (only where data `litellm = true`) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -225,7 +226,8 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 
 Some things belong on exactly one machine. Same rule as everywhere else in this
 repo: the files live in the source tree, and chezmoi data decides whether they
-are used. The WARP proxy is the first of these (currently on `ovh0` only).
+are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
+only).
 
 ### WARP proxy
 
@@ -257,6 +259,70 @@ with `sudo pacman -Rns cloudflare-warp-bin`.
 
 Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
 and remove the package.
+
+### Local model gateway (litellm)
+
+litellm on `127.0.0.1:4000` (port from `services.litellm.port`) in front of Near
+AI Cloud, DeepInfra and OpenRouter, so harnesses talk to one address instead of
+a provider directly:
+
+| Client wire | Endpoint | Why it matters |
+|---|---|---|
+| OpenAI chat | `/v1/chat/completions` | works against Near as-is |
+| OpenAI responses | `/v1/responses` | bridged to chat; Near's own shim rejects tool calls |
+| Anthropic messages | `/v1/messages` | bridged to chat; Near rejects `temperature` on Claude |
+
+Model ids are the dashed group names (`Near/GLM-5.3-Flash`,
+`DeepInfra/DeepSeek-V4-Pro`, `OpenRouter/GPT-6-Luna`, ...); the older spaced
+names still resolve through `router_settings.model_group_alias`.
+
+Enable it on a machine, then apply:
+
+```toml
+[data]
+litellm = true
+```
+
+The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
+builds `~/.litellm/.venv` from the pinned
+`litellm[proxy,extra-proxy]` version in `software.yaml`, generates
+`~/.litellm/master_key.txt` once (`0600`), enables the `litellm-gateway.service`
+user unit and restarts it. The unit runs `~/.litellm/up.sh`, which starts
+PostgreSQL in the `litellm-db` container on `127.0.0.1:5433` (virtual keys,
+spend logs) and then the proxy; an already-running proxy is left alone unless
+`config.yaml` changed.
+
+Upstream keys are read from a machine-local env file, never from this repo.
+`up.sh` uses the first readable one of `~/.litellm/env` and `~/.omnigent/env`,
+one `KEY=value` per line:
+
+```bash
+install -m 600 /dev/null ~/.litellm/env
+printf 'NEARAI_API_KEY=...\nDEEPINFRA_API_KEY=...\nOPENROUTER_API_KEY=...\n' \
+  >> ~/.litellm/env
+chezmoi apply
+```
+
+(`NEARAI_API_KEY` and `OPENAI_API_KEY` are the same Near AI Cloud key.) Every
+`chezmoi apply` and `chezmoi update` prints the same reminder: which keys are
+still missing, and the exact commands to add them. Once all three are present it
+reports the env file in use instead, so the hint never becomes noise.
+
+Clients authenticate with `~/.litellm/vkey.txt`, the virtual key already in
+use, or with the master key from `master_key.txt`.
+
+Check it:
+
+```bash
+systemctl --user status litellm-gateway.service
+curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
+  http://127.0.0.1:4000/v1/models | head -20
+```
+
+Disable: set `litellm = false`, apply (the config and unit become ignored and
+are removed), then
+`systemctl --user disable --now litellm-gateway.service`, `rm -rf ~/.litellm`
+and, if the spend logs are disposable, `docker rm -f litellm-db`.
 
 ## What's included
 
@@ -566,6 +632,7 @@ dotfiles/
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
+│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
@@ -578,10 +645,13 @@ dotfiles/
 │   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
+│   ├── systemd/user/                # ~/.config/systemd/user/ (litellm unit)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
+├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
-└── .chezmoiignore                   # Exclusions (templated: .vimrc only on Raspbian)
+└── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,
+                                     # gated services without their data key)
 ```
 
 ### Chezmoi naming conventions

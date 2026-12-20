@@ -247,7 +247,31 @@ packages:
 services:
   # Machine-specific services. These are NOT installed everywhere: the
   # corresponding hook is a no-op unless the machine opts in with a `[data]`
-  # key in ~/.config/chezmoi/chezmoi.toml (here: `warp_proxy = true`).
+  # key in ~/.config/chezmoi/chezmoi.toml (here: `warp_proxy = true`,
+  # `litellm = true`).
+  litellm:
+    # Local gateway in front of the model providers. Every harness points at
+    # http://127.0.0.1:<port> and speaks one of /v1/chat/completions,
+    # /v1/responses (bridged to chat) or /v1/messages, so a provider whose own
+    # wire is incomplete (Near's /responses and /messages shims) is never
+    # spoken to directly.
+    #
+    # Runs from a venv rather than `uv tool install`: the proxy needs a prisma
+    # client generated from litellm's own schema to back virtual keys with a
+    # database. Pinned because litellm ships often and does break; changing the
+    # version rebuilds the venv.
+    version: "1.104.0"
+    port: 4000
+    python: "3.12"
+
+    # Virtual keys, spend logs and request history live in PostgreSQL, in a
+    # container bound to loopback. Without it the proxy still serves, but
+    # vkey.txt stops working.
+    database:
+      container: litellm-db
+      image: postgres:16-alpine
+      port: 5433
+
   warp_proxy:
     # Cloudflare WARP client in proxy mode. Use per request when a site blocks
     # the direct datacenter IP: `curl -x http://127.0.0.1:<port> ...`.

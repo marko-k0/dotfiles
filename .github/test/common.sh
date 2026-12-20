@@ -67,6 +67,23 @@ check_setup_scripts_ran() {
     grep -q "\[warp\] not enabled on this machine" /tmp/init.log || {
         echo "ERROR: warp hook did not hit its disabled skip" >&2; exit 1;
     }
+    # Same contract for the litellm gateway (`litellm = true` on ovh0 only).
+    grep -q "\[litellm\] not enabled on this machine" /tmp/init.log || {
+        echo "ERROR: litellm hook did not hit its disabled skip" >&2; exit 1;
+    }
+}
+
+# Gated targets: the hooks always run, so the files are what prove the gate.
+# This machine has no `[data]` opt-ins, so none of them may exist.
+check_gated_services_absent() {
+    echo "=== Gated services stay off without their data key ==="
+    if [ -e "$TEST_HOME/.litellm" ]; then
+        echo "ERROR: ~/.litellm exists without data litellm = true" >&2; exit 1
+    fi
+    if [ -e "$TEST_HOME/.config/systemd/user/litellm-gateway.service" ]; then
+        echo "ERROR: litellm systemd unit deployed without data litellm = true" >&2
+        exit 1
+    fi
 }
 
 check_core_binaries() {
