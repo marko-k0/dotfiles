@@ -1,12 +1,14 @@
 #!/bin/bash
-# Tailscale bootstrap, runs BEFORE the packages hook. chezmoi executes
-# run_once_before_ scripts in lexical order and "00_packages" sorts before
-# "20_tailscale_repo", so the repo exists when the packages hook runs its
-# apt-get install. The apt list in software.yaml declares `tailscale`, but
-# that package only exists after this hook adds pkgs.tailscale.com (no
-# distro archive carries it; Arch gets it from extra/ and needs nothing
-# here). Mirrors the cloudflare-warp repository setup in
-# run_after_15_warp_proxy.sh.tmpl.
+# Tailscale bootstrap, MUST run before the packages hook. chezmoi executes
+# run_once_before_ scripts in ASCENDING lexical order, so a hook that sorts
+# before "run_once_before_00_packages.sh" needs '-' not '_' after the number
+# ('-' sorts below '_' in ASCII): hence "00-tailscale-repo". The previous
+# "_20_" name sorted after the packages hook and a fresh Ubuntu apply died on
+# the missing tailscale package before this script ever ran. The apt list in
+# software.yaml declares `tailscale`, but that package only exists after this
+# hook adds pkgs.tailscale.com (no distro archive carries it; Arch gets it
+# from extra/ and needs nothing here). Mirrors the cloudflare-warp repository
+# setup in run_after_15_warp_proxy.sh.tmpl.
 # Runs once; all steps are no-ops once the repo is present.
 # Joining the tailnet stays manual and per machine: sudo tailscale up
 set -euo pipefail
