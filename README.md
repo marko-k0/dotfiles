@@ -35,6 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
+| `run_after_62_agentgateway.sh.tmpl` | loopback MCP credential proxy unit (only where `litellm` and `omnigent` are both on; partial) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -257,6 +258,41 @@ with `sudo pacman -Rns cloudflare-warp-bin`.
 
 Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
 and remove the package.
+
+### Agent gateway (partial)
+
+`agentgateway` on `127.0.0.1:3111` (port from `services.agentgateway.port`) is a
+loopback MCP proxy that holds upstream credentials, so local clients connect with
+no key at all: `http://127.0.0.1:3111/mcp`. Model traffic stays with the local
+model gateway; this is the credentialed edge in front of MCP servers (and later
+A2A).
+
+It has no switch of its own: it deploys exactly where the two services it fronts
+are on, so the pair that makes it useful is also the pair that turns it on.
+
+```toml
+[data]
+litellm = true
+omnigent = true
+```
+
+**This is a partial deploy on purpose.** What is settled: the gated unit, the
+listener and transport shape, the target skeleton, and that the service must not
+run while the credential is a placeholder (the hook stops it and says so). What
+is not:
+
+- **The credential.** The config carries `key: REPLACE_WITH_SECRET` until the
+  secret materializer exists. Two candidate shapes are written into the template
+  header: `${VAR}` interpolation if the binary supports it (unverified), or the
+  file becomes fully materialized by the secret tool and leaves chezmoi
+  management.
+- **Install.** Pinned as `aqua:agentgateway/agentgateway/agentgateway` and
+  listed in `global_tools`, because systemd launches the binary directly and
+  never sees a shim. The id is namespaced, so `mise where agentgateway` cannot
+  resolve it; the mise hook falls back to `mise which`. Its release has no macOS
+  amd64 asset, which the lock records as an unsupported platform.
+- **Targets.** Only one MCP server is declared. Each additional one adds a
+  credential to the same TODO above.
 
 ## What's included
 
@@ -576,6 +612,7 @@ dotfiles/
 │   ├── kitty/                       # ~/.config/kitty/
 │   ├── mise/config.toml.tmpl        # ~/.config/mise/config.toml (rendered [tools])
 │   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
+│   ├── agentgateway/                # ~/.config/agentgateway (gated; credential is a TODO)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)

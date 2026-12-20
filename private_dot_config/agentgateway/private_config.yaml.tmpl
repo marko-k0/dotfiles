@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+#
+# Managed by chezmoi, rendered only where chezmoi data `agentgateway = true` is
+# set. Change it here, not in ~/.config/agentgateway/config.yaml.
+#
+# Purpose: a loopback MCP proxy that holds upstream credentials, so local
+# clients connect with no key at all:
+#   http://127.0.0.1:{{ .services.agentgateway.port }}/mcp
+# Model traffic is not routed here: the local model gateway owns that.
+#
+# ---------------------------------------------------------------------------
+# PARTIAL. The credential story is not decided yet, so this file carries a
+# placeholder and the hook refuses to start the service while it is present.
+# Two candidate shapes, pick one when the secret materializer lands:
+#
+#   1. env interpolation, IF the binary supports ${VAR} in policy values
+#      (unverified):  key: ${EXA_API_KEY}      plus EnvironmentFile= on the unit
+#   2. this file is fully materialized by the secret tool and removed from
+#      chezmoi management (it then holds the real value and is never in the repo)
+#
+# Everything else below (listeners, transports, target shape) is final enough to
+# review; only the `key:` value and the choice above are open.
+# ---------------------------------------------------------------------------
+config:
+  # The file is managed, so nothing may write to it at runtime.
+  storage:
+    mode: readOnly
+
+gateways:
+  default:
+    port: {{ .services.agentgateway.port }}
+    bindAddress: 127.0.0.1
+
+mcp:
+  gateways:
+    - default
+  # Stateless: no session is held between calls, so a client that reconnects
+  # (editor restart, tmux pane, mosh reconnect) does not leak a server session.
+  statefulMode: stateless
+  targets:
+    - name: exa
+      mcp:
+        host: https://mcp.exa.ai/mcp
+      policies:
+        backendAuth:
+          credentials:
+            - location:
+                header:
+                  name: x-api-key
+              key: REPLACE_WITH_SECRET
+    # TODO: further MCP servers (each with its own backendAuth credential) go
+    # here. Each credential becomes one more entry for the secret materializer.

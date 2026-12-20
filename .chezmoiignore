@@ -9,5 +9,8 @@ init.sh
 lock.sh
 update.sh
 .config/fish/secrets.fish
+{{ if not (and (hasKey . "litellm") .litellm (hasKey . "omnigent") .omnigent) }}.config/agentgateway
+.config/systemd/user/agentgateway.service
+{{ end }}
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
 {{ end }}

@@ -131,6 +131,67 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Machine-gated service: agentgateway (partial)"
+        # Partial deploy: the credential is still a placeholder, so the checks
+        # are about the shape and the gate, not about upstream behaviour.
+        run: |
+          set -euo pipefail
+          grep -q '\[agentgateway\] needs litellm and omnigent' \
+            /tmp/rendered/run_after_62_agentgateway.sh || {
+            echo "ERROR: agentgateway hook does not skip without both services" >&2; exit 1; }
+
+          # Half the pair is not enough: the gate is an AND, and a machine with
+          # only one of them must not get the proxy.
+          printf '{"litellm":true}' > /tmp/ovr-ag-half.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-ag-half.json \
+            < .chezmoiscripts/run_after_62_agentgateway.sh.tmpl > /tmp/ag-half.sh
+          grep -q 'needs litellm and omnigent' /tmp/ag-half.sh || {
+            echo "ERROR: agentgateway enabled with only litellm" >&2; exit 1; }
+
+          printf '{"litellm":true,"omnigent":true}' > /tmp/ovr-ag.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-ag.json \
+            < private_dot_config/agentgateway/private_config.yaml.tmpl > /tmp/ag.yaml
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-ag.json \
+            < .chezmoiscripts/run_after_62_agentgateway.sh.tmpl > /tmp/ag-hook.sh
+          if grep -q '{{' /tmp/ag.yaml /tmp/ag-hook.sh; then
+            echo "ERROR: unrendered template action in agentgateway render" >&2; exit 1
+          fi
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/ag-hook.sh
+
+          # The draft must never carry a real credential: the placeholder is the
+          # contract until the secret materializer owns the value.
+          grep -q 'key: REPLACE_WITH_SECRET' /tmp/ag.yaml || {
+            echo "ERROR: agentgateway config lost its credential placeholder" >&2; exit 1; }
+          if grep -nE '^\s*key: (sk-|[A-Za-z0-9_-]{16,})' /tmp/ag.yaml \
+            | grep -v 'REPLACE_WITH_SECRET'; then
+            echo "ERROR: a literal credential is in the agentgateway config" >&2; exit 1
+          fi
+
+          # Loopback only, and the port comes from the data file.
+          grep -qx '    bindAddress: 127.0.0.1' /tmp/ag.yaml || {
+            echo "ERROR: agentgateway must bind to loopback" >&2; exit 1; }
+          grep -qx '    port: 3111' /tmp/ag.yaml || {
+            echo "ERROR: agentgateway port does not come from services.agentgateway" >&2
+            exit 1; }
+
+          # systemd launches the linked binary, not a shim or a user path.
+          grep -qx 'ExecStart=/usr/local/bin/agentgateway -f %h/.config/agentgateway/config.yaml' \
+            private_dot_config/systemd/user/agentgateway.service || {
+            echo "ERROR: agentgateway unit does not run the linked binary" >&2; exit 1; }
+
+          # Gating, both ways. /tmp/ignore-ag-off is rendered here because this
+          # step runs before the shared ignore render.
+          chezmoi execute-template < .chezmoiignore > /tmp/ignore-ag-off
+          chezmoi execute-template --override-data-file /tmp/ovr-ag.json \
+            < .chezmoiignore > /tmp/ignore-ag-on
+          grep -qx '\.config/agentgateway' /tmp/ignore-ag-off || {
+            echo "ERROR: ~/.config/agentgateway should be ignored without the data key" >&2
+            exit 1; }
+          if grep -qx '\.config/agentgateway' /tmp/ignore-ag-on; then
+            echo "ERROR: ~/.config/agentgateway should NOT be ignored with the data key" >&2
+            exit 1
+          fi
+
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

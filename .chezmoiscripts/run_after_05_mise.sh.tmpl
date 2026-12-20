@@ -92,8 +92,17 @@ fi
 # Symlink a tool's real binaries into LINK_DIR. No shims: zero per-invocation
 # cost, and the binaries work for root, systemd and non-fish shells.
 link_tool() {
-    local tool="$1" dir src file dest
+    local tool="$1" dir src file dest bin
     dir="$("$MISE" where "$tool" 2>/dev/null || true)"
+    if [ -z "$dir" ]; then
+        # `mise where` only resolves registry short names. A backend-qualified
+        # tool (github:..., or aqua: with a namespaced id) has no short name, so
+        # take the directory of the binary instead.
+        bin="$("$MISE" which "$tool" 2>/dev/null || true)"
+        if [ -n "$bin" ]; then
+            dir="$(dirname "$bin")"
+        fi
+    fi
     if [ -z "$dir" ] || [ ! -d "$dir" ]; then
         warn "cannot resolve install dir for ${tool}; not linked globally"
         return 0

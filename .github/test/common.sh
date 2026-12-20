@@ -69,6 +69,29 @@ check_setup_scripts_ran() {
     }
 }
 
+# agentgateway deploys only where both litellm and omnigent are present; the hook
+# always runs, so the log line and the absent files together prove the gate.
+check_agentgateway_absent() {
+    echo "=== agentgateway stays off without litellm and omnigent ==="
+    grep -q "\[agentgateway\] needs litellm and omnigent, skipping" /tmp/init.log || {
+        echo "ERROR: agentgateway hook did not skip without both services" >&2; exit 1; }
+    if [ -e "$TEST_HOME/.config/agentgateway" ]; then
+        echo "ERROR: ~/.config/agentgateway exists without litellm and omnigent" >&2
+        exit 1
+    fi
+    if [ -e "$TEST_HOME/.config/systemd/user/agentgateway.service" ]; then
+        echo "ERROR: agentgateway unit deployed without litellm and omnigent" >&2
+        exit 1
+    fi
+    # The gate hides the service, not the tool: the pin still has to reach the
+    # global link dir, which is what proves the data file (and the link_tool
+    # fallback for a namespaced aqua id) works end to end.
+    if [ ! -x /usr/local/bin/agentgateway ]; then
+        echo "ERROR: agentgateway pin did not reach /usr/local/bin" >&2
+        exit 1
+    fi
+}
+
 check_core_binaries() {
     echo "=== Assertions ==="
     # Hybrid mode: go is a real binary in /usr/local/bin (no shims, no mise)

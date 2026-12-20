@@ -83,6 +83,7 @@ mise:
   # never see mise's shims.
   global_tools:
     - go
+    - agentgateway   # systemd and editors launch it directly
 
   # Where the global symlinks are written (must be on the default PATH).
   global_link_dir: /usr/local/bin
@@ -92,6 +93,9 @@ mise:
   # registry (e.g. "aqua:cilium/cilium-cli", which ships a `cilium` binary).
   tools:
     go: "1.27.4"
+    # Registered under a namespaced aqua id, so `mise where <short name>` cannot
+    # resolve it; the mise hook falls back to `mise which` (see link_tool).
+    "aqua:agentgateway/agentgateway/agentgateway": "1.8.1"
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
     # same bytes and digests as the default vfox backend either way; aqua is
     # simply the backend the rest of this toolchain uses, and the only one the
@@ -254,6 +258,17 @@ services:
   # Machine-specific services. These are NOT installed everywhere: the
   # corresponding hook is a no-op unless the machine opts in with a `[data]`
   # key in ~/.config/chezmoi/chezmoi.toml (here: `warp_proxy = true`).
+  agentgateway:
+    # Loopback MCP proxy that holds upstream credentials, so local clients
+    # connect with no key at all. It is the credentialed edge in front of MCP
+    # servers (and, later, A2A); model traffic stays with the local gateway.
+    #
+    # PARTIAL: only the routing skeleton is here. The upstream credential is
+    # still an open question (see private_config.yaml.tmpl) and the service is
+    # not started while the placeholder is in place.
+    version: "1.8.1"
+    port: 3111
+
   warp_proxy:
     # Cloudflare WARP client in proxy mode. Use per request when a site blocks
     # the direct datacenter IP: `curl -x http://127.0.0.1:<port> ...`.
