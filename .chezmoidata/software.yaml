@@ -171,6 +171,9 @@ packages:
     - iotop
     - sysstat          # sar, iostat, mpstat
     - mosh             # mobile shell; needs UDP 60000-61000 to reach the host
+    - nodejs
+    - npm
+    - unzip
     # tailscale comes from pkgs.tailscale.com, NOT the distro archives: this
     # name resolves only after run_once_before_00-tailscale-repo.sh adds that
     # repository (same pattern as Cloudflare WARP's apt repo, see services
@@ -212,6 +215,9 @@ packages:
     - sysstat
     - mosh
     - tailscale        # official Arch repo since 2021 (no AUR needed)
+    - nodejs
+    - npm
+    - unzip
     - iproute2
     - procps-ng
     - util-linux

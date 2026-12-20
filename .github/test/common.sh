@@ -410,6 +410,15 @@ check_diagnostics_present() {
             exit 1
         }
     done
+    # Mason's npm-backed LSP servers and zip artifacts need these at nvim
+    # runtime; without them the four yaml/docker/json servers silently fail
+    # to install (the gap that produced the VM Mason errors).
+    for b in node npm unzip; do
+        command -v "$b" >/dev/null || {
+            echo "ERROR: missing mason dependency: $b" >&2
+            exit 1
+        }
+    done
 }
 
 # Re-run bootstrap: init.sh documents itself as always-safe to re-run, so CI
