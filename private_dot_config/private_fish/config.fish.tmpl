@@ -31,6 +31,15 @@ set -gx OMNIGENT_HARNESS_IDLE_TIMEOUT_S 0
 # ACP per-turn idle deadline (default 300s): tolerates slow/silent model
 # turns (e.g. Near GLM stalls) without omnigent killing the turn.
 set -gx HARNESS_ACP_PROMPT_TIMEOUT_S 900
+{{- if and (hasKey . "omnigent_origins") .omnigent_origins }}
+{{- with .omnigent_origins }}
+
+# Origin allowlist for omnigent's CSRF/CSWSH guard (omnigent/server/ws_origin.py
+# reads this for WebSocket handshakes and multipart POSTs). Only needed when the
+# browser reaches the server through a non-loopback origin, e.g. tailscale serve.
+set -gx OMNIGENT_WS_ALLOWED_ORIGINS "{{ join "," . }}"
+{{- end }}
+{{- end }}
 
 if status is-interactive
     # Commands to run in interactive sessions can go here

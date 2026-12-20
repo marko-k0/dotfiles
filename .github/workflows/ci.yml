@@ -131,6 +131,58 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Machine-gated service: omnigent agent host"
+        # The config template only renders where the data key is set, so render
+        # both branches here: a broken template would otherwise never be
+        # exercised (the e2e jobs run with omnigent disabled).
+        run: |
+          set -euo pipefail
+          grep -q '\[omnigent\] not enabled on this machine' \
+            /tmp/rendered/run_after_65_omnigent.sh || {
+            echo "ERROR: omnigent hook does not skip without its data key" >&2; exit 1; }
+          managed="$(chezmoi managed --source .)"
+          if grep -q '^\.omnigent' <<< "$managed"; then
+            echo "ERROR: .omnigent is managed without the data key" >&2; exit 1
+          fi
+
+          printf '%s' '{"omnigent":true,"omnigent_host_name":"ci","omnigent_host_id":"0123456789abcdef0123456789abcdef","omnigent_origins":["http://localhost:6767"]}' \
+            > /tmp/ovr-og.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-og.json \
+            < private_dot_omnigent/private_config.yaml.tmpl > /tmp/og.yaml
+          python3 - <<'PY'
+          import re
+          import yaml
+
+          raw = open("/tmp/og.yaml").read()
+          cfg = yaml.safe_load(raw)
+          assert cfg["host"] == {
+              "headless": True,
+              "host_id": "0123456789abcdef0123456789abcdef",
+              "name": "ci",
+          }, cfg["host"]
+          assert cfg["cors"]["origins"] == ["http://localhost:6767"], cfg["cors"]
+          assert cfg["security"]["trusted_origins"] == cfg["cors"]["origins"]
+          assert len(cfg["inference"]["harnesses"]) == 6, list(cfg["inference"]["harnesses"])
+          for h in cfg["inference"]["harnesses"].values():
+              assert h["model_allowlist"], h
+          key = cfg["providers"]["litellm"]["anthropic"]["api_key_ref"]
+          assert key == "env:LITELLM_API_KEY", key
+          leaked = re.findall(r"sk-[A-Za-z0-9_-]{16,}", raw)
+          assert not leaked, f"literal API key in rendered config: {leaked}"
+          print("omnigent render: OK")
+          PY
+
+          # A machine without an identity must fail loudly rather than render a
+          # config that omnigent would then write to (permanent drift).
+          printf '%s' '{"omnigent":true,"omnigent_host_name":"ci","omnigent_origins":["http://localhost:6767"]}' \
+            > /tmp/ovr-og-noid.json
+          if chezmoi execute-template --source . --override-data-file /tmp/ovr-og-noid.json \
+               < private_dot_omnigent/private_config.yaml.tmpl > /dev/null 2>/tmp/og-err; then
+            echo "ERROR: omnigent config rendered without omnigent_host_id" >&2; exit 1
+          fi
+          grep -q 'omnigent_host_id' /tmp/og-err || {
+            echo "ERROR: missing-identity failure message is not actionable" >&2; exit 1; }
+
       - name: "Machine-gated service: local litellm gateway"
         # Same idea as the WARP step: the default render above exercises the
         # disabled branch. Render the enabled branch from the data key, then
@@ -240,6 +292,7 @@ jobs:
             echo "ERROR: the unit should be ignored without litellm = true" >&2
             exit 1
           fi
+
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

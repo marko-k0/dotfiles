@@ -54,7 +54,7 @@ run_init_as_tester() {
 check_setup_scripts_ran() {
     echo "=== All setup scripts must have run ==="
     # claude skips in CI (its installer 403s datacenter IPs)
-    for stage in packages warp mise tmux fish nvim-plugins shell; do
+    for stage in packages warp mise tmux fish nvim-plugins omnigent shell; do
         grep -q "==> \[$stage\]" /tmp/init.log || {
             echo "ERROR: [${stage}] script never ran" >&2; exit 1;
         }
@@ -67,9 +67,9 @@ check_setup_scripts_ran() {
     grep -q "\[warp\] not enabled on this machine" /tmp/init.log || {
         echo "ERROR: warp hook did not hit its disabled skip" >&2; exit 1;
     }
-    # Same contract for the litellm gateway (`litellm = true` on ovh0 only).
-    grep -q "\[litellm\] not enabled on this machine" /tmp/init.log || {
-        echo "ERROR: litellm hook did not hit its disabled skip" >&2; exit 1;
+    # Same for the omnigent agent host (data `omnigent = true` on ovh0 only).
+    grep -q "\[omnigent\] not enabled on this machine" /tmp/init.log || {
+        echo "ERROR: omnigent hook did not hit its disabled skip" >&2; exit 1;
     }
 }
 
@@ -82,6 +82,10 @@ check_gated_services_absent() {
     fi
     if [ -e "$TEST_HOME/.config/systemd/user/litellm-gateway.service" ]; then
         echo "ERROR: litellm systemd unit deployed without data litellm = true" >&2
+        exit 1
+    fi
+    if [ -e "$TEST_HOME/.omnigent/config.yaml" ]; then
+        echo "ERROR: ~/.omnigent/config.yaml exists without data omnigent = true" >&2
         exit 1
     fi
 }
@@ -99,6 +103,9 @@ check_core_binaries() {
     test -f "$TEST_HOME/.config/mise/config.toml"
     test -f "$TEST_HOME/.tmux.conf"
     test -f "$TEST_HOME/.ssh/rc"        # agent-forwarding helper deployed
+    test ! -e "$TEST_HOME/.omnigent/config.yaml"   # gated service stays off
+    ! grep -q "OMNIGENT_WS_ALLOWED_ORIGINS" "$TEST_HOME/.config/fish/config.fish" || {
+        echo "ERROR: omnigent origins leaked into fish without the data key" >&2; exit 1; }
     test -f "$TEST_HOME/.local/bin/chezmoi"
     # chezmoi is pinned in init.sh (v2.75.0+ can *create* post-quantum age
     # recipients, not just read them). Assert the pin actually installed, so a

@@ -279,3 +279,96 @@ services:
     # only). Account registration stays manual and per machine:
     #   warp-cli --accept-tos registration new
     port: 40000
+
+  omnigent:
+    # Agent host (web UI + ACP harnesses), installed as a uv tool. Deployed only
+    # where chezmoi data opts in: `[data] omnigent = true`, plus the machine's
+    # own identity and origins (omnigent_host_name, omnigent_host_id,
+    # omnigent_origins) -- those say *which* machine this is, so they are data,
+    # not repo content.
+    version: "0.26.0"
+    port: 6767
+
+    # Allowlist shared by the harnesses that take the full set. A harness can
+    # override it with its own `allowlist:` (two do, below), which is what keeps
+    # the six near-identical 20-line lists out of the config file.
+    model_allowlist:
+      - Near/GLM-5.3-Flash
+      - Near/DeepSeek-V4.1-Flash
+      - Near/Qwen3.6-35B-A3B
+      - Near/GPT-5.6-Luna
+      - Near/Claude-Sonnet-5
+      - Near/Claude-Opus-5
+      - Near/Grok-4.7
+      - Near/Kimi-K2.6
+      - DeepInfra/DeepSeek-V4.1-Flash
+      - DeepInfra/DeepSeek-V4-Pro
+      - DeepInfra/GLM-5.3-Flash
+      - OpenRouter/DeepSeek-V4.1-Flash
+      - OpenRouter/DeepSeek-V4-Flash
+      - OpenRouter/DeepSeek-V4-Pro
+      - OpenRouter/GLM-5.3-Flash
+      - OpenRouter/GLM-5.3
+      - OpenRouter/Qwen3.8-Flash
+      - OpenRouter/Kimi-K2.6
+      - OpenRouter/GPT-OSS-120B
+      - OpenRouter/GPT-6-Luna
+      - Near/GPT-6-Luna
+
+    # Harness name -> provider, default model, optional allowlist override.
+    harnesses:
+      jcode:
+        provider: litellm
+        default_model: Near/GLM-5.3-Flash
+      "acp:jcode":
+        provider: litellm
+        default_model: Near/GLM-5.3-Flash
+      "acp:jcode-litellm":
+        provider: litellm
+        default_model: Near/GLM-5.3-Flash
+      pi-native:
+        provider: litellm
+        default_model: Near/GLM-5.3-Flash
+      codex-native:
+        provider: litellm-responses
+        default_model: Near/GLM-5.3-Flash
+        allowlist:
+          - Near/GLM-5.3-Flash
+          - Near/DeepSeek-V4.1-Flash
+          - Near/Qwen3.6-35B-A3B
+          - Near/Grok-4.7
+          - Near/Kimi-K2.6
+          - DeepInfra/DeepSeek-V4.1-Flash
+          - DeepInfra/DeepSeek-V4-Pro
+          - DeepInfra/GLM-5.3-Flash
+          - OpenRouter/DeepSeek-V4.1-Flash
+          - OpenRouter/DeepSeek-V4-Flash
+          - OpenRouter/DeepSeek-V4-Pro
+          - OpenRouter/GLM-5.3-Flash
+          - OpenRouter/GLM-5.3
+          - OpenRouter/Qwen3.8-Flash
+          - OpenRouter/Kimi-K2.6
+          - OpenRouter/GPT-OSS-120B
+          - OpenRouter/GPT-6-Luna
+          - Near/GPT-6-Luna
+      claude-native:
+        provider: litellm
+        default_model: Near/Claude-Sonnet-5
+        allowlist:
+          - Near/Claude-Sonnet-5
+          - Near/Claude-Opus-5
+          - Near/GLM-5.3-Flash
+          - Near/DeepSeek-V4.1-Flash
+          - DeepInfra/DeepSeek-V4.1-Flash
+          - DeepInfra/DeepSeek-V4-Pro
+          - DeepInfra/GLM-5.3-Flash
+          - OpenRouter/DeepSeek-V4.1-Flash
+          - OpenRouter/DeepSeek-V4-Flash
+          - OpenRouter/DeepSeek-V4-Pro
+          - OpenRouter/GLM-5.3-Flash
+          - OpenRouter/GLM-5.3
+          - OpenRouter/Qwen3.8-Flash
+          - OpenRouter/Kimi-K2.6
+          - OpenRouter/GPT-OSS-120B
+          - OpenRouter/GPT-6-Luna
+          - Near/GPT-6-Luna
