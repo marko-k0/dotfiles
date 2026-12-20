@@ -136,6 +136,12 @@ so scripts, systemd, `sudo` and GUI-launched editors see Go with no shim
 overhead. Switching modes is a one-line edit in the data file; the next apply
 re-runs the hook and links (or stops linking) accordingly.
 
+**Hook knobs** for bootstrapping live in the same block, so the hook carries no
+policy of its own: `installer_url` (default `https://mise.run`),
+`install_retries` / `retry_delay_seconds` for flaky downloads, and
+`create_gobin_dir` for the `core:go` GOBIN directory mise exports but never
+creates.
+
 mise's own `install --system` is deliberately not used: `core:go` rejects it
 ("automatic system installation currently supports binary-download backends
 only" on mise 2026.11.2), and symlinking the user-store binary gives the same
@@ -477,7 +483,8 @@ it, and a hand-built `~/go/bin/gopls` only shadows the version the editor uses.
 rm -f ~/.local/bin/vale ~/go/bin/gopls
 ```
 
-The mise hook warns about any legacy copy it finds on `PATH`.
+Nothing warns about a leftover copy any more: if a tool runs a version you did
+not expect, check with `type -p <tool>`.
 
 ### Migrating from the previous setup
 

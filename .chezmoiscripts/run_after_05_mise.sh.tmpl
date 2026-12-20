@@ -13,6 +13,10 @@ GLOBAL_TOOLS="{{ join " " .mise.global_tools }}"
 LINK_DIR="{{ .mise.global_link_dir }}"
 ALL_TOOLS="{{ range $name, $_ := .mise.tools }}{{ $name }} {{ end }}"
 MISE_VERSION="{{ .mise.mise_version }}"
+INSTALLER_URL="{{ .mise.installer_url }}"
+INSTALL_RETRIES={{ .mise.install_retries }}
+RETRY_DELAY={{ .mise.retry_delay_seconds }}
+CREATE_GOBIN_DIR="{{ .mise.create_gobin_dir }}"
 
 # Raspbian: vim-only setup, no mise-managed tools there.
 if [ -r /etc/os-release ]; then
@@ -26,11 +30,27 @@ fi
 # mise itself stays user-local, so installing it never needs sudo. The version
 # is pinned in software.yaml because mise bundles an aqua-registry snapshot: the
 # committed mise.lock is only reproducible under the same mise version.
+# retry <attempts> <delay-seconds> <label> <command...>: the only policy here
+# comes from software.yaml (install_retries / retry_delay_seconds).
+retry() {
+    local attempts="$1" delay="$2" label="$3" attempt=1
+    shift 3
+    until "$@"; do
+        if [ "$attempt" -ge "$attempts" ]; then
+            warn "${label} failed after ${attempts} attempts"
+            return 1
+        fi
+        warn "${label} failed (attempt ${attempt}/${attempts}), retrying in ${delay}s"
+        attempt=$((attempt + 1))
+        sleep "$delay"
+    done
+}
+
 install_mise() {
     local tmp rc=0
     tmp="$(mktemp)"
     # Fetch to a file first: `sh -c "$(curl ...)"` exits 0 on an empty download.
-    if curl -fsSL --max-time 60 -o "$tmp" https://mise.run && [ -s "$tmp" ]; then
+    if curl -fsSL --max-time 60 -o "$tmp" "$INSTALLER_URL" && [ -s "$tmp" ]; then
         MISE_VERSION="$MISE_VERSION" sh "$tmp" || rc=$?
     else
         rc=1
@@ -55,16 +75,7 @@ done
 
 if [ -z "$MISE" ]; then
     log "Installing mise ${MISE_VERSION}"
-    attempt=1
-    until install_mise; do
-        if [ "$attempt" -ge 3 ]; then
-            warn "could not install mise after 3 attempts"
-            exit 1
-        fi
-        warn "mise install failed (attempt ${attempt}/3), retrying in 5s"
-        attempt=$((attempt + 1))
-        sleep 5
-    done
+    retry "$INSTALL_RETRIES" "$RETRY_DELAY" "mise installer" install_mise || exit 1
     for candidate in "$HOME/.local/bin/mise" "$(command -v mise 2>/dev/null || true)"; do
         if [ -n "$candidate" ] && [ -x "$candidate" ] &&
             [ "$(mise_version "$candidate")" = "$MISE_VERSION" ]; then
@@ -158,20 +169,14 @@ if [ -f "$LOCKFILE" ]; then
 else
     warn "no mise.lock at ${LOCKFILE}; installing without --locked"
 fi
-install_attempts=3
-attempt=1
-until "$MISE" install "${install_args[@]}"; do
-    if [ "$attempt" -ge "$install_attempts" ]; then
-        warn "mise install failed after ${install_attempts} attempts; re-run 'chezmoi apply' or './update.sh'"
-        exit 1
-    fi
-    warn "mise install failed (attempt ${attempt}/${install_attempts}), retrying in 5s"
-    attempt=$((attempt + 1))
-    sleep 5
-done
+retry "$INSTALL_RETRIES" "$RETRY_DELAY" "mise install" \
+    "$MISE" install "${install_args[@]}" \
+    || { warn "re-run 'chezmoi apply' or './update.sh'"; exit 1; }
 
 # Must run before link_tool, which links go/gofmt out of that directory.
-ensure_go_bin_dir
+if [ "$CREATE_GOBIN_DIR" = "true" ]; then
+    ensure_go_bin_dir
+fi
 
 case "$INSTALL_MODE" in
     user)
@@ -197,17 +202,5 @@ for pair in {{ range $target, $source := . }}{{ printf "%q " (printf "%s:%s" $ta
     link_kubectl_plugin "${pair%%:*}" "${pair#*:}"
 done
 {{- end }}
-
-# Legacy copies installed by hand or by an old hook would now duplicate what
-# mise provides; point them out instead of silently removing user files.
-for tool in $ALL_TOOLS; do
-    case "$tool" in *:*) continue ;; esac
-    found="$(type -P "$tool" 2>/dev/null || true)"
-    case "$found" in
-        ""|"$HOME/.local/share/mise/"*|"$LINK_DIR/"*|/usr/bin/*|/bin/*)
-            ;;
-        *) warn "legacy ${tool} at ${found} (remove it to avoid two versions)" ;;
-    esac
-done
 
 log "up to date"
