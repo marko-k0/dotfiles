@@ -216,48 +216,34 @@ are used. The WARP proxy is the first of these (currently on `ovh0` only).
 
 ### WARP proxy
 
-Cloudflare's WARP client in **proxy mode**, for the cases where a site blocks
-the direct datacenter IP. Nothing is routed globally, deliberately: a global
-`HTTPS_PROXY` would leak into API calls and every tool. Use it per request:
-
-```bash
-curl -x http://127.0.0.1:40000 https://example.com
-```
-
-Enable it by adding the data key to that machine's
-`~/.config/chezmoi/chezmoi.toml` (which `init.sh` preserves, it only rewrites
-`sourceDir`), then `chezmoi apply`:
+Cloudflare WARP in proxy mode on `127.0.0.1:40000`, used per request
+(`curl -x http://127.0.0.1:40000 ...`); nothing is rerouted globally. Enable it
+on a machine with the data key, then apply:
 
 ```toml
 [data]
 warp_proxy = true
 ```
 
-| Piece | Where |
-|---|---|
-| `run_after_15_warp_proxy.sh.tmpl` | adds Cloudflare's apt repo + keyring, installs `cloudflare-warp`, sets `mode proxy`, `proxy port`, connects. Runs on every apply: no-ops once configured, and completes the setup after you register |
-| `.chezmoidata/software.yaml` -> `services.warp_proxy.port` | listening port (40000) |
-
-Without the data key the hook runs and skips (`==> [warp] not enabled on this
-machine`), so other machines are untouched and CI asserts that path.
-
-- **Registration is manual and per machine**: `warp-cli --accept-tos
-  registration new` (or `--team <name>` for Zero Trust). Until then the hook
-  installs the package, warns, and keeps the apply green instead of failing.
-- **Ubuntu/Debian only.** There is no WARP package in Ubuntu's archive, hence
-  the third-party repo; on Arch the equivalent is the AUR `cloudflare-warp-bin`
-  and the hook skips.
-- **Updates** come from apt (`./update.sh --system`); `./update.sh` only reports
-  whether the proxy is connected.
-
-Disable it by setting the key to `false` (or dropping it), applying, then
-removing the state by hand:
+`run_after_15_warp_proxy.sh.tmpl` installs the package and sets proxy mode on
+every apply, so it also finishes the setup after registration. Registration is
+manual and once per machine:
 
 ```bash
-warp-cli --accept-tos disconnect
-sudo apt-get remove cloudflare-warp
-sudo rm -f /etc/apt/sources.list.d/cloudflare-client.list
+warp-cli --accept-tos registration new     # prints a URL to approve (--team <name> for Zero Trust)
+warp-cli --accept-tos registration show
+chezmoi apply
 ```
+
+Check with `warp-cli --accept-tos settings | grep Mode:` (`Mode: WarpProxy on
+port 40000`; port from `services.warp_proxy.port`).
+
+**Arch:** the hook skips, it is apt-only. Install `cloudflare-warp-bin` from the
+AUR (`yay -S cloudflare-warp-bin`) and run the same `warp-cli` commands; remove
+with `sudo pacman -Rns cloudflare-warp-bin`.
+
+Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
+and remove the package.
 
 ## What's included
 
