@@ -197,35 +197,19 @@ case "$INSTALL_MODE" in
         ;;
 esac
 
-# GOPATH has to be ~/Dev/go for every caller, not only for fish or mise. The
-# go binary is linked into LINK_DIR as a real binary (not a shim), so a script, a
-# GUI editor or a systemd unit invoking it sees neither the fish variable nor
-# mise's [env]. Go reads ~/.config/go/env on every invocation, so the value
-# belongs there. The file stays unmanaged: `go env -w` is Go's own interface and
-# rewriting it must not show up as chezmoi drift.
-set_go_gopath() {
-    local want="$HOME/Dev/go" go_bin current
-    go_bin="${LINK_DIR}/go"
-    if [ ! -x "$go_bin" ]; then
-        go_bin="$("$MISE" which go 2>/dev/null || true)"
-    fi
-    if [ -z "$go_bin" ] || [ ! -x "$go_bin" ]; then
-        warn "go not found; cannot set GOPATH"
-        return 0
-    fi
-    # -u GOPATH: check what a caller with no inherited variable would see.
-    current="$(env -u GOPATH "$go_bin" env GOPATH 2>/dev/null || true)"
-    if [ "$current" = "$want" ]; then
-        return 0
-    fi
-    if env -u GOPATH "$go_bin" env -w "GOPATH=${want}" >/dev/null; then
-        log "go env: GOPATH=${want}"
+# GOPATH has to be ~/Dev/go for callers that see neither fish nor mise: go is
+# linked into LINK_DIR as a real binary, so it never reads mise's [env]. Go's own
+# env file is read by every invocation, so the value belongs there. It stays
+# unmanaged, so `go env -w` keeps working without chezmoi drift.
+go_want="$HOME/Dev/go"
+go_bin="$(command -v go 2>/dev/null || "$MISE" which go 2>/dev/null || true)"
+if [ -n "$go_bin" ] && [ "$(env -u GOPATH "$go_bin" env GOPATH 2>/dev/null)" != "$go_want" ]; then
+    if env -u GOPATH "$go_bin" env -w "GOPATH=$go_want" >/dev/null; then
+        log "go env: GOPATH=${go_want}"
     else
-        warn "could not set GOPATH to ${want}"
+        warn "could not set GOPATH to ${go_want}"
     fi
-}
-
-set_go_gopath
+fi
 
 {{- with .mise.kubectl_plugin_links }}
 for pair in {{ range $target, $source := . }}{{ printf "%q " (printf "%s:%s" $target $source) }}{{ end }}; do

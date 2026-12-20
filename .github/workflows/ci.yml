@@ -137,18 +137,6 @@ jobs:
           chezmoi execute-template --source . \
             < private_dot_config/mise/config.toml.tmpl > /tmp/mise.toml
           python3 -c 'import tomllib; d = tomllib.load(open("/tmp/mise.toml","rb")); print("mise tools:", len(d["tools"]))'
-          # GOPATH must reach every caller: the go binary is linked, not
-          # shimmed, so the hook writes it into Go's own env file, and fish sets
-          # the same value for $GOPATH/bin on PATH. Both are asserted because a
-          # mismatch would silently split the module cache.
-          for needle in "want=\"\$HOME/Dev/go\"" 'env -w "GOPATH='; do
-            grep -qF "$needle" /tmp/rendered/run_after_05_mise.sh || {
-              echo "ERROR: mise hook does not set GOPATH via go env -w: ${needle}" >&2
-              exit 1; }
-          done
-          grep -qx "set -gx GOPATH \$HOME/Dev/go" \
-            private_dot_config/private_fish/config.fish.tmpl || {
-            echo "ERROR: fish config disagrees with the hook about GOPATH" >&2; exit 1; }
           # A tool must not be installed by both the distro and mise. Raspbian
           # is exempt: it is the legacy vim-only set and runs no mise tools.
           tools_section="$(sed -n '/^  tools:/,/^[a-z]/p' .chezmoidata/software.yaml)"

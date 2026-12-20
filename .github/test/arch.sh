@@ -28,7 +28,6 @@ run_init_as_tester
 check_setup_scripts_ran
 
 check_core_binaries
-check_go_gopath
 # Arch no longer installs neovim/fzf/go from pacman: mise owns them
 if pacman -Q neovim >/dev/null 2>&1; then
     echo "ERROR: neovim should be mise-managed, not pacman-installed" >&2; exit 1

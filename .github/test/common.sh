@@ -74,6 +74,12 @@ check_core_binaries() {
     # Hybrid mode: go is a real binary in /usr/local/bin (no shims, no mise)
     test -x /usr/local/bin/go
     /usr/local/bin/go version
+    # Linked, not shimmed, so GOPATH has to come from Go's own env file: ~/go
+    # here means a script or editor is about to build a second module cache.
+    go_gopath="$(su tester -c 'env -u GOPATH /usr/local/bin/go env GOPATH' 2>/dev/null || true)"
+    [ "$go_gopath" = "$TEST_HOME/Dev/go" ] || {
+        echo "ERROR: go env GOPATH is '${go_gopath}', expected ${TEST_HOME}/Dev/go" >&2
+        exit 1; }
     test -x /usr/bin/fish
     test -x /usr/bin/direnv
     test -f "$TEST_HOME/.config/fish/config.fish"
@@ -101,20 +107,6 @@ check_core_binaries() {
 # Ms entry (xterm-256color ships without one), set-clipboard must be "on"
 # because "external" drops OSC 52 writes from applications, and y must really
 # copy. Functional check, not just a string match.
-# Go must know its workspace without fish or mise: the go binary is linked into
-# /usr/local/bin as a real binary, so this is exactly what a script, a systemd
-# unit or a GUI editor sees. Getting ~/go here means a second module cache.
-check_go_gopath() {
-    echo "=== go env reports the workspace without fish or mise ==="
-    local got
-    got="$(su tester -c 'env -u GOPATH /usr/local/bin/go env GOPATH' 2>/dev/null || true)"
-    if [ "$got" != "$TEST_HOME/Dev/go" ]; then
-        echo "ERROR: go env GOPATH is '${got}', expected ${TEST_HOME}/Dev/go" >&2
-        exit 1
-    fi
-    echo "go env GOPATH: ${got}"
-}
-
 check_tmux_clipboard() {
     cat > /tmp/tmux-clipboard-check.sh <<'SH'
 #!/bin/sh
