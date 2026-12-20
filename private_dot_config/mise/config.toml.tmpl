@@ -31,3 +31,8 @@
 {{- end }}
 {{- end }}
 {{- end }}
+
+[env]
+# GOPATH is exported here as well as in fish: hooks, `mise x` and editors that
+# never source the shell config still have to agree on the module cache path.
+GOPATH = "{{ .chezmoi.homeDir }}/Dev/go"

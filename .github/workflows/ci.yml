@@ -137,12 +137,23 @@ jobs:
           chezmoi execute-template --source . \
             < private_dot_config/mise/config.toml.tmpl > /tmp/mise.toml
           python3 -c 'import tomllib; d = tomllib.load(open("/tmp/mise.toml","rb")); print("mise tools:", len(d["tools"]))'
+          # GOPATH must point into the dev tree for processes that never source
+          # fish (hooks, mise x, editors), and must agree with the fish config.
+          grep -qE '^GOPATH = "/.*/Dev/go"$' /tmp/mise.toml || {
+            echo "ERROR: mise config does not set GOPATH to <home>/Dev/go" >&2; exit 1; }
+          grep -qx "set -gx GOPATH \$HOME/Dev/go" \
+            private_dot_config/private_fish/config.fish.tmpl || {
+            echo "ERROR: fish config disagrees with mise about GOPATH" >&2; exit 1; }
           # A tool must not be installed by both the distro and mise. Raspbian
           # is exempt: it is the legacy vim-only set and runs no mise tools.
           tools_section="$(sed -n '/^  tools:/,/^[a-z]/p' .chezmoidata/software.yaml)"
           for distro in debian arch; do
+            # Strip the inline comment before splitting: `for pkg in $pkgs`
+            # word-splits, so a comment like "(tailscaled)" used to become a
+            # token and turn the grep below into a regex error, which silently
+            # skipped the assertion for that package.
             pkgs="$(sed -n "/^  ${distro}:/,/^  [a-z]/p" .chezmoidata/software.yaml \
-              | grep -E '^    - ' | sed 's/^    - //')"
+              | grep -E '^    - ' | sed 's/^    - //; s/[[:space:]]*#.*$//')"
             for pkg in $pkgs; do
               # herestring, not a pipe: `printf | grep -q` under pipefail can
               # return 141 when grep exits before printf finishes (SC2337).

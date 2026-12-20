@@ -53,7 +53,10 @@ if status is-interactive
     set -gx VISUAL {{ $editor }}
 end
 
-set -gx GOPATH $HOME/go
+# Module cache and `go install` output live with the code, not at $HOME.
+# mise sets the same value in ~/.config/mise/config.toml for non-fish
+# processes; this line is what the PATH loop below reads.
+set -gx GOPATH $HOME/Dev/go
 {{- if $isRaspbian }}
 # fish_add_path not available in Fish < 3.2; set PATH explicitly
 for p in $GOPATH/bin $HOME/.cargo/bin $HOME/.local/bin

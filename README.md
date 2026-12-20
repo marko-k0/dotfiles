@@ -477,16 +477,33 @@ rm ~/.local/bin/kubectl ~/.local/bin/kind         # after checking each one
 
 Hand-installed copies that are now pinned (`vale`) should also be removed so
 they cannot shadow the mise copy. `gopls` is not pinned: Neovim's Mason installs
-it, and a hand-built `~/go/bin/gopls` only shadows the version the editor uses.
+it, and a hand-built `gopls` in `$GOPATH/bin` only shadows the version the editor uses.
 
 ```bash
-rm -f ~/.local/bin/vale ~/go/bin/gopls
+rm -f ~/.local/bin/vale ~/Dev/go/bin/gopls
 ```
 
 Nothing warns about a leftover copy any more: if a tool runs a version you did
 not expect, check with `type -p <tool>`.
 
+### Go workspace layout
+
+`GOPATH` is `~/Dev/go`, not the `~/go` default: the module cache and
+`go install` output belong with the code rather than next to it. It is set in
+two places that must agree, `~/.config/mise/config.toml` (`[env]`, so hooks,
+`mise x` and editors see it) and the fish config (so `$GOPATH/bin` reaches
+`PATH`). `GOBIN` is unset on purpose: mise's `core:go` backend already points it
+at its own install directory for the pinned toolchain.
+
 ### Migrating from the previous setup
+
+**GOPATH moved to `~/Dev/go`.** A machine that still has `~/go` can rename it,
+which is instant on the same filesystem and path-independent for the module
+cache:
+
+```bash
+mkdir -p ~/Dev && [ -e ~/go ] && [ ! -e ~/Dev/go ] && mv ~/go ~/Dev/go
+```
 
 **If you already have a global mise config, merge it first.** This repo now
 manages `~/.config/mise/config.toml`, and `chezmoi apply` replaces that file
@@ -644,7 +661,7 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
   digests come from mise's metadata service rather than the publisher.
 - **`gopls` is not pinned.** mise has no aqua recipe for it and the `go:` backend
   builds from source (a module fetch that can fail behind a proxy), so the editor
-  uses Mason's copy. Nothing shadows it once `~/go/bin/gopls` is removed.
+  uses Mason's copy. Nothing shadows it once `$GOPATH/bin/gopls` is removed.
 - **No signature gate on plugins.** `edit-secret`, `df-pv` and `foreach` are
   pinned by digest only, and mise has no per-platform `checksum` option, so
   those digests live in the lock rather than in `software.yaml`. A digest pin
@@ -658,7 +675,7 @@ On each machine, remove hand-installed copies so nothing shadows a pinned tool:
 
 ```bash
 rm -f ~/.local/bin/{nvim,helm,k3d,kind,kubectl,oh-my-posh,uv,uvx,vale}
-rm -f ~/go/bin/gopls /usr/local/bin/protoc
+rm -f ~/Dev/go/bin/gopls /usr/local/bin/protoc
 ```
 
 ### Encrypted secrets (age, post-quantum)
