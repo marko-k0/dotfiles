@@ -9,5 +9,8 @@ init.sh
 lock.sh
 update.sh
 .config/fish/secrets.fish
+{{ if not (and (hasKey . "bws") .bws) }}.local/share/dotfiles/bws-key.service
+.local/share/dotfiles/bws-key-arm.sh
+{{ end }}
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
 {{ end }}

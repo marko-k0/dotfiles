@@ -1,0 +1,53 @@
+[Unit]
+# Attended gate for services that need Bitwarden SM secrets.
+#
+# This file lives in ~/.local/share/dotfiles/ as a plain asset because it is a
+# SYSTEM unit: chezmoi cannot write /etc. run_after_25_bws_key.sh installs it
+# root-owned into /etc/systemd/system/ on machines with `bws = true`.
+#
+# How it works (agreed design, empirically verified on ovh0):
+#   - Starts into "activating" and WAITS for the machine key: either typed at
+#     the console prompt, or answered over SSH with
+#       sudo systemd-tty-ask-password-agent --query
+#     No key exists at rest anywhere; nothing is written until you type it.
+#   - When armed, the key is stored root-only (0700 dir, 0600 file) in tmpfs
+#     under /run/bws-key/ and exists only until shutdown/reboot.
+#   - Dependent services declare
+#       Requires=bws-key.service
+#       After=bws-key.service
+#     Their start jobs QUEUE while the keeper waits, so an unattended boot
+#     neither hangs nor starts anything secret-dependent; queued dependents
+#     start automatically the moment the key is entered.
+#   - TimeoutStartSec=0 (infinite) is what makes that possible: with a finite
+#     timeout a queued dependent would FAIL on dependency timeout and stay
+#     down after arming (dependency failures do not trigger Restart=).
+#   - Restarting this unit after arming is a no-op: the armed script sees the
+#     key already in place and exits 0 (RuntimeDirectoryPreserve=restart keeps
+#     the directory, and the token in it, across restarts within one boot).
+#   - `systemctl stop` DOES disarm: with Preserve=restart the runtime directory
+#     is removed on stop, so the token is gone and dependents must wait for a
+#     fresh key entry (verified on systemd 255; Preserve=yes would leak the
+#     token past an explicit stop).
+
+Description=Bitwarden SM secret keeper (attended key entry)
+DefaultDependencies=no
+After=systemd-tmpfiles-setup.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Wait for the human for as long as it takes; dependents queue.
+TimeoutStartSec=0
+RuntimeDirectory=bws-key
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+# Idempotent arm: skip the prompt if a previous arming survived (keeper
+# restart) or a prior arm attempt already stored the key.
+ExecStart=/usr/local/sbin/bws-key-arm
+
+[Install]
+# Boot-start so the password request appears after every reboot even when the
+# unit is pulled in only by this link and not by a consumer's Requires=.
+WantedBy=multi-user.target

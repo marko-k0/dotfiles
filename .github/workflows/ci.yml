@@ -131,6 +131,52 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Machine-gated hook: attended secret keeper"
+        # Unit + arm-script contract, one grep per property, no boilerplate:
+        # every pattern MUST appear (anchored full-line or bare word), so a
+        # casual edit to the queueing gate fails CI. Queueing dependents
+        # (Requires + infinite TimeoutStartSec) IS the security property.
+        run: |
+          set -euo pipefail
+          must_have() { grep -Eq -- "$2" "$1" || { echo "ERROR: $3" >&2; exit 1; }; }
+          # Hook renders skip without the key and enables with it.
+          grep -q 'not enabled on this machine' \
+            /tmp/rendered/run_after_25_bws_key.sh
+          printf '{"bws":true}' > /tmp/ovr-bws.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-bws.json \
+            < .chezmoiscripts/run_after_25_bws_key.sh.tmpl > /tmp/bws-enabled.sh
+          ! grep -q '{{' /tmp/bws-enabled.sh || { echo "unrendered action"; exit 1; }
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/bws-enabled.sh
+          # Unit: tmpfs-only token storage, infinite queue, idempotent re-arm,
+          # boot-start link, and a system-manager install path (the hook copies
+          # it to /etc/systemd/system because chezmoi cannot write /etc).
+          u=private_dot_local/share/dotfiles/bws-key.service
+          must_have "$u" '^TimeoutStartSec=0$' 'keeper must wait indefinitely (queueing gate)'
+          must_have "$u" '^RuntimeDirectory=bws-key$' 'keeper must own its tmpfs dir'
+          must_have "$u" '^RuntimeDirectoryMode=0700$' 'keeper runtime dir must be 0700'
+          must_have "$u" '^RuntimeDirectoryPreserve=restart$' 'keeper must survive restarts but drop the token on stop'
+          must_have "$u" 'RemainAfterExit=yes' 'keeper must stay active after arming'
+          must_have "$u" '^WantedBy=multi-user.target$' 'keeper must have a boot-start link'
+          must_have /tmp/bws-enabled.sh 'etc/systemd/system/bws-key.service' \
+            'hook must install the unit into the system manager path'
+          must_have /tmp/bws-enabled.sh 'enable --now --no-block' \
+            'hook must not block chezmoi apply while the keeper waits'
+          # bws has no token-file option (only BWS_ACCESS_TOKEN / --access-token),
+          # so documenting a token-file env var would hand consumers a broken
+          # contract. Guard the claim everywhere it could reappear.
+          ! grep -rq 'BWS_ACCESS_TOKEN_FILE' \
+            README.md private_dot_local/share/dotfiles .chezmoiscripts || {
+            echo 'ERROR: bws has no token-file option; do not document BWS_ACCESS_TOKEN_FILE' >&2; exit 1; }
+          # Arm script: prompts (no file/argv token path), stores 0600, refuses
+          # to run unprivileged, no-op when already armed, re-prompts on empty.
+          a=private_dot_local/share/dotfiles/bws-key-arm.sh
+          must_have "$a" 'systemd-ask-password' 'arm script must prompt, not read a token file'
+          must_have "$a" '-ne 0' 'arm script must refuse unprivileged runs'
+          must_have "$a" 'umask 077' 'arm script must default-private the token'
+          must_have "$a" 'chmod 0600' 'arm script must enforce 0600 on the token'
+          must_have "$a" 'TOKEN_FILE" ]' 'arm script must skip when already armed'
+          must_have "$a" '^    warn "empty key' 'arm script must re-prompt on an empty answer'
+          echo "bws-key gate checks OK"
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

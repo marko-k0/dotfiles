@@ -693,6 +693,74 @@ There is no `warn` template function, so emit the warning from a `run_after_*.sh
 hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
 silently.
 
+### Attended secret keeper (`bws-key.service`)
+
+Service secrets (provider API keys for the local gateway and credential proxy)
+never live in a file at rest. The machine holds the Bitwarden SM **machine
+access token** only in tmpfs, entered by a human once per boot. Designed for
+headless remote VMs over SSH, but nothing prevents it on a desktop:
+
+- `bws-key.service` (system unit; shipped as an asset in
+  `~/.local/share/dotfiles/` and installed root-owned into
+  `/etc/systemd/system/` by its hook when chezmoi data `bws = true`)
+  starts into `activating` and raises a system password request. Answer it
+  over SSH (the primary path):
+
+  ```bash
+  sudo systemd-tty-ask-password-agent --query
+  # Bitwarden SM machine key: <paste token>
+  ```
+
+  New SSH sessions also see a broadcast notice while the request is pending.
+  On a machine with a physical console the same request is answered there
+  instead; nothing differs.
+- Once armed, the token sits at `/run/bws-key/access-token` (0600, root,
+  tmpfs) and is gone at the next reboot. `bws` has no token-file option, so
+  consumers pass it through the environment, e.g.
+  `BWS_ACCESS_TOKEN="$(cat /run/bws-key/access-token)" bws secret get <uuid>`
+  (`bws --access-token` takes the value itself, not a path).
+- Services that need secrets declare `Requires=bws-key.service` +
+  `After=bws-key.service`. Their start jobs **queue** while the keeper waits
+  (`TimeoutStartSec=0` is deliberate), so an unattended reboot neither hangs
+  nor starts anything secret-dependent: queued services start by themselves
+  the moment the key is entered, from whichever session armed it.
+- Restarts of an already-armed keeper skip the prompt (the arm script is
+  idempotent and the runtime directory survives restarts within one boot),
+  while an explicit `systemctl stop` removes the runtime directory: stopping
+  the keeper therefore disarms the machine and dependents wait for a fresh
+  key entry.
+
+Enable on a machine (remote VM or localhost, same steps):
+
+```toml
+[data]
+bws = true
+```
+
+then apply and arm via the SSH command above.
+
+To disable on a machine, remove the `bws` key and apply, then clean up the
+installed copies: they live outside `$HOME`, so chezmoi cannot remove them,
+and an already-armed keeper keeps running until it is stopped (removing the
+data key only stops chezmoi managing the assets):
+
+```bash
+sudo systemctl disable --now bws-key.service
+sudo rm -f /etc/systemd/system/bws-key.service /usr/local/sbin/bws-key-arm
+sudo systemctl daemon-reload
+sudo rm -rf /run/bws-key
+```
+
+After that the token is gone and every dependent is gated off again. A reboot
+alone also clears the tmpfs token, but the installed unit would still start
+and prompt at the next boot, so run the commands above if you meant to
+disarm the machine.
+
+Trust model, stated plainly: no TPM on these VMs, so this defends against
+plaintext-at-rest and against unattended secret use, not against root (root
+can always read tmpfs). Same trust level as the sudo model; strictly less
+exposure than a 0600 file on disk.
+
 ## Troubleshooting
 
 **`mise install` fails with `404` on `https://dl.google.com/go/...`, or uv's
