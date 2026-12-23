@@ -42,8 +42,8 @@ cors:
 
 host:
   headless: true
-  host_id: {{ .omnigent_host_id }}
-  name: {{ .omnigent_host_name }}
+  host_id: {{ printf "%q" .omnigent_host_id }}
+  name: {{ printf "%q" .omnigent_host_name }}
 
 inference:
   harnesses:
@@ -63,7 +63,7 @@ providers:
     kind: key
     anthropic:
       api_key_ref: env:LITELLM_API_KEY
-      base_url: http://127.0.0.1:4000
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}
       models:
         DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
         DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash
@@ -85,7 +85,7 @@ providers:
         default: Near/Claude-Sonnet-5
     openai:
       api_key_ref: env:LITELLM_API_KEY
-      base_url: http://127.0.0.1:4000/v1
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
       models:
         DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
         DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash
@@ -113,7 +113,7 @@ providers:
     kind: key
     openai:
       api_key_ref: env:LITELLM_API_KEY
-      base_url: http://127.0.0.1:4000/v1
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
       models:
         DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
         DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash

@@ -1,23 +1,22 @@
 #!/bin/bash
 # Omnigent agent host: keeps the pinned uv tool installed.
 #
-# Deployed only on machines that opted in with chezmoi data `omnigent = true`:
-# that is what makes ~/.omnigent/config.yaml exist, and this script is a no-op
-# everywhere else. (run_* hooks cannot be gated by .chezmoiignore: chezmoi
-# executes them regardless of ignore rules, so the check is here.)
+# Deployed only on machines that opted in with chezmoi data `omnigent = true`.
+# The gate is the data key, not the presence of ~/.omnigent/config.yaml: on a
+# machine that opts out, the ignore rule stops managing the file but leaves an
+# earlier copy in place, so a file check alone would keep installing the tool.
+# (run_* hooks cannot be gated by .chezmoiignore: chezmoi runs them regardless
+# of ignore rules, so the gate is rendered here.)
 #
 # The agent's own runtime state (chat.db, artifacts/, daemons/, cache/) stays
 # unmanaged; only config.yaml and db_check.py are managed targets.
+{{ if not (and (hasKey . "omnigent") .omnigent) -}}
+echo "==> [omnigent] not enabled on this machine, skipping"
+exit 0
+{{ else -}}
 set -euo pipefail
 log()  { echo "==> [omnigent] $*"; }
 warn() { echo "WARNING: [omnigent] $*" >&2; }
-
-OG_CONFIG="$HOME/.omnigent/config.yaml"
-if [ ! -f "$OG_CONFIG" ]; then
-    # echo, not log(): CI asserts this exact line from outside the script.
-    echo "==> [omnigent] not enabled on this machine, skipping"
-    exit 0
-fi
 
 OMNIGENT_VERSION="{{ .services.omnigent.version }}"
 
@@ -48,3 +47,4 @@ fi
 # config.yaml is read at server start, so a config change needs a restart.
 # Nothing to reconcile automatically: the server is started by hand.
 log "up to date"
+{{ end -}}
