@@ -1,5 +1,5 @@
 #!/bin/bash
-# bws-key: reconcile the attended Bitwarden SM secret keeper.
+# bws-key: reconcile the attended Bitwarden SM machine token keeper.
 #
 # Deployed only on machines that opted in with chezmoi data `bws = true`.
 # On those machines this enables+starts bws-key.service (a SYSTEM unit; its
@@ -8,7 +8,7 @@
 #
 # What the keeper gives the machine (see ~/.local/share/dotfiles/bws-key.service
 # for the full contract):
-#   - one attended key entry per boot (console prompt, or over SSH:
+#   - one attended token entry per boot (console prompt, or over SSH:
 #       sudo systemd-tty-ask-password-agent --query
 #     after which the machine-account token lives root-only in tmpfs
 #     (/run/bws-key/access-token, 0600) until the next reboot
@@ -67,7 +67,7 @@ if sudo systemctl enable --now --no-block "$UNIT"; then
     if sudo systemctl is-active --quiet "$UNIT"; then
         log "keeper armed; /run/bws-key/access-token valid until reboot"
     else
-        log "keeper waiting for the machine key"
+        log "keeper waiting for the machine access token"
         log "attend it with: sudo systemd-tty-ask-password-agent --query"
         log "(services depending on it are queued and will start after arming)"
     fi

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Arm the Bitwarden SM secret keeper: prompt for the machine-account access
-# token and store it root-only in tmpfs for the lifetime of this boot.
+# Arm the Bitwarden SM machine token keeper: prompt for the machine-account
+# access token and store it root-only in tmpfs for the lifetime of this boot.
 #
 # Called by bws-key.service (see that unit for the gating model). Idempotent:
 # if a key is already stored, exits 0 without prompting (keeper restart case).
@@ -18,6 +18,7 @@ warn() { echo "WARNING: [bws-key] $*" >&2; }
 
 RUNDIR=/run/bws-key
 TOKEN_FILE="$RUNDIR/access-token"
+PROMPT="Bitwarden SM machine access token"
 
 if [ -s "$TOKEN_FILE" ]; then
     log "already armed (key present from earlier this boot); nothing to do"
@@ -35,9 +36,9 @@ fi
 # here, in-process: exiting instead would end the oneshot unit, so the unit
 # would leave "activating" and every queued dependent would fail its
 # dependency job rather than waiting for the next answer.
-log "waiting for the Bitwarden SM machine key (console prompt)"
+log "waiting for $PROMPT (console prompt)"
 while :; do
-    answer="$(systemd-ask-password --timeout=0 "Bitwarden SM machine key")" || {
+    answer="$(systemd-ask-password --timeout=0 "$PROMPT")" || {
         warn "could not read the key (no console?)"; exit 1;
     }
     if [ -n "$answer" ]; then

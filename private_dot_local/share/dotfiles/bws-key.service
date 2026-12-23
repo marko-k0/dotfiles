@@ -6,7 +6,7 @@
 # root-owned into /etc/systemd/system/ on machines with `bws = true`.
 #
 # How it works (agreed design, empirically verified on ovh0):
-#   - Starts into "activating" and WAITS for the machine key: either typed at
+#   - Starts into "activating" and WAITS for the machine access token: typed at
 #     the console prompt, or answered over SSH with
 #       sudo systemd-tty-ask-password-agent --query
 #     No key exists at rest anywhere; nothing is written until you type it.
@@ -29,7 +29,7 @@
 #     fresh key entry (verified on systemd 255; Preserve=yes would leak the
 #     token past an explicit stop).
 
-Description=Bitwarden SM secret keeper (attended key entry)
+Description=Bitwarden SM machine token keeper (attended)
 DefaultDependencies=no
 After=systemd-tmpfiles-setup.service
 Conflicts=shutdown.target

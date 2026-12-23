@@ -67,7 +67,7 @@ check_setup_scripts_ran() {
     grep -q "\[warp\] not enabled on this machine" /tmp/init.log || {
         echo "ERROR: warp hook did not hit its disabled skip" >&2; exit 1;
     }
-    # Same for the attended secret keeper (data `bws = true`). Its unit and arm
+    # Same for the attended token keeper (data `bws = true`). Its unit and arm
     # script must not be managed without the key either.
     grep -q "\[bws-key\] not enabled on this machine" /tmp/init.log || {
         echo "ERROR: bws-key hook did not hit its disabled skip" >&2; exit 1;

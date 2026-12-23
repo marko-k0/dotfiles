@@ -131,7 +131,7 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
-      - name: "Machine-gated hook: attended secret keeper"
+      - name: "Machine-gated hook: attended token keeper"
         # Unit + arm-script contract, one grep per property, no boilerplate:
         # every pattern MUST appear (anchored full-line or bare word), so a
         # casual edit to the queueing gate fails CI. Queueing dependents

@@ -693,7 +693,7 @@ There is no `warn` template function, so emit the warning from a `run_after_*.sh
 hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
 silently.
 
-### Attended secret keeper (`bws-key.service`)
+### Bitwarden SM machine token keeper (`bws-key.service`)
 
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine
@@ -708,7 +708,7 @@ headless remote VMs over SSH, but nothing prevents it on a desktop:
 
   ```bash
   sudo systemd-tty-ask-password-agent --query
-  # Bitwarden SM machine key: <paste token>
+  # Bitwarden SM machine access token: <paste token>
   ```
 
   New SSH sessions also see a broadcast notice while the request is pending.
