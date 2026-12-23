@@ -31,6 +31,11 @@ WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
 STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
 JHOME="$STATE/home"
 RUN="$STATE/run"
+# The tmpfs that hides $HOME holds no copy of it (it starts empty), but what a
+# tool writes there costs RAM: language caches go to $STATE/cache on disk, and
+# the rest is capped so a runaway write fails with ENOSPC instead of eating half
+# the machine's memory.
+HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
 
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
 
@@ -54,7 +59,9 @@ sandbox() {
         --proc /proc \
         --tmpfs /tmp \
         --tmpfs /run \
+        --size "$HOME_TMPFS_BYTES" \
         --tmpfs "$HOME" \
+        --bind "$STATE/cache" "$HOME/.cache" \
         --ro-bind "$HOME/.local/bin" "$HOME/.local/bin" \
         --ro-bind "$HOME/.local/share/mise" "$HOME/.local/share/mise" \
         --ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig" \
@@ -72,7 +79,7 @@ sandbox() {
 }
 
 prepare_state() {
-    mkdir -p "$JHOME" "$RUN"
+    mkdir -p "$JHOME" "$RUN" "$STATE/cache"
     chmod 0700 "$STATE" "$JHOME" "$RUN"
     # Placeholder only: the host's config.toml is bind-mounted over it read-only,
     # so nothing jcode does inside can rewrite provider settings or the key.
@@ -81,8 +88,8 @@ prepare_state() {
 
 if [ "${1:-}" = "--status" ]; then
     prepare_state
-    printf 'workspace: %s\nstate: %s\nsandbox sees in HOME:\n' "$WORKSPACE" "$STATE"
-    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd'
+    printf 'workspace: %s\nstate: %s\n' "$WORKSPACE" "$STATE"
+    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- cache fs:"; df -h "$HOME/.cache" | tail -1'
     exit 0
 fi
 

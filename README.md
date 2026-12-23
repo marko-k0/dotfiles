@@ -427,12 +427,16 @@ Mount list, which is the whole policy:
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` | ro | the toolchain |
 | `~/.jcode/config.toml` | ro | providers and models you already configured |
+| `~/.cache` | rw | `$STATE/cache` on disk, so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
 
-Everything else in `$HOME` is a tmpfs. There is no `~/.ssh`, no
-`~/.config/jcode` provider env files, no `~/.jcode` history or account pool, no
-`~/.omnigent` and no fish secrets. The cwd must be under the workspace, so a
-session cannot be started in a directory the sandbox does not mount.
+Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
+`$HOME` (it holds no copy), only for what a tool writes into it, which is why it
+is capped at 512 MiB (`JCODE_SANDBOX_HOME_SIZE`, iec units) and why the language
+caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
+files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
+secrets. The cwd must be under the workspace, so a session cannot be started in
+a directory the sandbox does not mount.
 
 With omnigent the ACP command becomes
 `command: jcode-sandbox acp --provider-profile litellm`, which keeps the harness
