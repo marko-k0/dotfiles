@@ -504,6 +504,53 @@ checksum_source = "mise-versions"
 url = "https://github.com/junegunn/fzf/releases/download/v0.75.0/fzf-0.75.0-windows_amd64.zip"
 url_api = "https://api.github.com/repos/junegunn/fzf/releases/assets/720590885"
 
+[[tools."github:1jehuang/jcode"]]
+version = "1.10.0"
+backend = "github:1jehuang/jcode"
+specifiers = ["1.10.0"]
+
+[tools."github:1jehuang/jcode"."platforms.linux-arm64"]
+checksum = "sha256:e6160ac8587bc6ac403eb5e1a07841a887c52131c6603b8096f94449a8c37162"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895734379"
+
+[tools."github:1jehuang/jcode"."platforms.linux-arm64-musl"]
+checksum = "sha256:e6160ac8587bc6ac403eb5e1a07841a887c52131c6603b8096f94449a8c37162"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-linux-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895734379"
+
+[tools."github:1jehuang/jcode"."platforms.linux-x64"]
+checksum = "sha256:9abd8f9fdbfe6c62cf38bbfb913f6505d486bbfd673889c568bf258fdf12f7fc"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895733990"
+
+[tools."github:1jehuang/jcode"."platforms.linux-x64-musl"]
+checksum = "sha256:9abd8f9fdbfe6c62cf38bbfb913f6505d486bbfd673889c568bf258fdf12f7fc"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895733990"
+
+[tools."github:1jehuang/jcode"."platforms.macos-arm64"]
+checksum = "sha256:fda064b1bb6222e5bf073b025392caccae7775961831e779bdeeb0a2c99a7f4d"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-macos-aarch64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895734319"
+
+[tools."github:1jehuang/jcode"."platforms.macos-x64"]
+checksum = "sha256:eb094a88ce394f47fb1168c49628aa11af82c75b61486c158dfc7c6933317507"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-macos-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895733987"
+
+[tools."github:1jehuang/jcode"."platforms.windows-x64"]
+checksum = "sha256:41a26bb887d31c7da4174c8b5bc88bca6010888559af2fbf60515b86973de3d7"
+checksum_source = "mise-versions"
+url = "https://github.com/1jehuang/jcode/releases/download/v1.10.0/jcode-windows-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/1jehuang/jcode/releases/assets/895734228"
+
 [[tools."github:BardiaYaghmaie/kubectl-edit-secret"]]
 version = "0.2.0"
 backend = "github:BardiaYaghmaie/kubectl-edit-secret"
