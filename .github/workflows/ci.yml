@@ -228,11 +228,17 @@ jobs:
           # Provider keys are fetched at start through the keeper's token, so
           # up.sh must use the credential and one bws call, never a literal.
           for pair in 'CREDENTIALS_DIRECTORY' 'bws secret list' \
-                      'BWS_ACCESS_TOKEN'; do
-            grep -qF "$pair" /tmp/litellm-up.sh || {
+                      'BWS_ACCESS_TOKEN' '--prepare' 'curl -sf --config -' \
+                      'db_password.txt' 'POSTGRES_PASSWORD=' \
+                      'ALTER USER litellm PASSWORD'; do
+            grep -qF -- "$pair" /tmp/litellm-up.sh || {
               echo "ERROR: litellm up.sh lost the keeper token path: ${pair}" >&2
               exit 1; }
           done
+          if grep -qE '\-H +"Authorization' /tmp/litellm-up.sh; then
+            echo "ERROR: a gateway key is back on curl's command line" >&2
+            exit 1
+          fi
           if grep -qE '=\s*"?sk-[A-Za-z0-9]' /tmp/litellm-up.sh; then
             echo "ERROR: a literal credential leaked into litellm up.sh" >&2
             exit 1
@@ -293,31 +299,50 @@ jobs:
             echo "ERROR: a literal key is in the litellm config" >&2; exit 1
           fi
 
-          # The unit: a system unit gated on the keeper, running up.sh through
-          # the credential, installed into /etc by the hook (chezmoi cannot
-          # write /etc). %h would be root's home here, hence the absolute path.
-          render private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
-            /tmp/litellm-unit.service
+          # The unit, rendered in both data states: the proxy is the tracked
+          # process (not a oneshot wrapper), and the keeper gate only exists
+          # when the machine actually has the keeper (`bws = true`).
           must_have() { grep -Eq -- "$2" "$1" || {
             echo "ERROR: $3" >&2; exit 1; }; }
-          u=/tmp/litellm-unit.service
-          must_have "$u" '^Requires=bws-key\.service$' \
-            'gateway must require the keeper (queueing gate)'
-          must_have "$u" '^After=.*bws-key\.service' \
-            'gateway must start after the keeper'
-          must_have "$u" '^LoadCredential=bws-token:/run/bws-key/access-token$' \
-            'gateway must read the keeper token as a credential'
-          must_have "$u" '^User=' 'gateway must not run as root'
-          must_have "$u" '^WantedBy=multi-user\.target$' \
-            'gateway must have a boot-start link'
-          must_have "$u" 'exec .*/\.litellm/up\.sh' \
-            'gateway must run the rendered up.sh'
+          must_not() { ! grep -Eq -- "$2" "$1" || {
+            echo "ERROR: $3" >&2; exit 1; }; }
+          render private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
+            /tmp/litellm-unit-nokeep.service
+          for p in '^Type=simple$' '^Restart=on-failure$' '^RestartSec=5$' \
+                   '^RuntimeDirectory=litellm-gateway$' \
+                   '^ExecStartPre=.*/\.litellm/up\.sh --prepare$' \
+                   'exec .*/\.litellm/\.venv/bin/litellm --config .* --port 4000' \
+                   '^User=' '^WantedBy=multi-user\.target$'; do
+            must_have /tmp/litellm-unit-nokeep.service "$p" \
+              "gateway unit missing/regressed: ${p}"
+          done
+          must_not /tmp/litellm-unit-nokeep.service 'bws-key\.service' \
+            'unit without bws data must not depend on the keeper'
+          must_not /tmp/litellm-unit-nokeep.service 'LoadCredential=' \
+            'unit without bws data must not load a keeper credential'
+          printf '{"litellm":true,"bws":true}' > /tmp/ovr-litellm-bws.json
+          chezmoi execute-template --source . \
+            --override-data-file /tmp/ovr-litellm-bws.json \
+            < private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
+            > /tmp/litellm-unit-keeper.service
+          must_have /tmp/litellm-unit-keeper.service '^Requires=bws-key\.service$' \
+            'keeper-enabled unit must require the keeper (queueing gate)'
+          must_have /tmp/litellm-unit-keeper.service '^After=.*bws-key\.service' \
+            'keeper-enabled unit must start after the keeper'
+          must_have /tmp/litellm-unit-keeper.service \
+            '^LoadCredential=bws-token:/run/bws-key/access-token$' \
+            'keeper-enabled unit must read the keeper token as a credential'
           must_have /tmp/litellm-run_after_60_litellm.sh \
             'etc/systemd/system/litellm-gateway\.service' \
             'hook must install the unit into the system manager'
           must_have /tmp/litellm-run_after_60_litellm.sh \
             'restart --no-block' \
             'hook must not block chezmoi apply while the keeper waits'
+          # A failed prisma generate must be retried on the next apply.
+          must_have /tmp/litellm-run_after_60_litellm.sh '\.prisma-ok-' \
+            'hook must stamp a successful prisma generate'
+          must_have /tmp/litellm-run_after_60_litellm.sh 'retries' \
+            'hook must say that a failed generate is retried'
 
           # Gating: ignored without the data key, managed with it. Render both
           # states here: this step runs before the shared ignore render, so it

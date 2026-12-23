@@ -3,22 +3,34 @@
 #   1) PostgreSQL (docker container, loopback only) for virtual keys and logs
 #   2) litellm proxy on 127.0.0.1, with the upstreams declared in config.yaml
 #
+# Two callers, one code path:
+#   - systemd `litellm-gateway.service` runs `up.sh --prepare`: it gets the
+#     database ready and writes the proxy environment (upstream keys, master
+#     key, DATABASE_URL) to a 0600 file inside the unit's tmpfs
+#     RuntimeDirectory. systemd then execs the proxy itself, so it is a
+#     tracked process that restarts on failure; this script never starts the
+#     proxy in that mode.
+#   - a human runs plain `up.sh`: same preparation, then a nohup'd proxy and a
+#     health summary, for machines without systemd (CI, containers, WSL).
+#
 # Deployed only where chezmoi data `litellm = true` is set, which is what makes
 # ~/.litellm/config.yaml exist. Safe to run repeatedly; exits 0 when healthy.
-# The systemd user unit `litellm-gateway.service` calls exactly this script.
-#
-# litellm does not hot-reload its config, so when config.yaml is newer than the
-# running proxy the proxy is restarted to pick the change up. Otherwise an
-# already-running proxy is left untouched.
 #
 # Secrets never come from this file:
-#   - upstream keys: Bitwarden Secrets Manager, using the machine token the
-#     systemd unit receives from the keeper (bws-key.service) via
-#     $CREDENTIALS_DIRECTORY, or BWS_ACCESS_TOKEN when up.sh is run by hand.
-#     ~/.omnigent/env stays readable as the fallback for unenrolled machines.
+#   - upstream keys: Bitwarden Secrets Manager via the machine token the keeper
+#     hands the unit ($CREDENTIALS_DIRECTORY/bws-token), or BWS_ACCESS_TOKEN
+#     when run by hand. An env file is the fallback for unenrolled machines.
 #   - master key: $LITELLM_MASTER_KEY, else ~/.litellm/master_key.txt, which
 #     the chezmoi hook generates once per machine
+#   - database password: ~/.litellm/db_password.txt, generated once per machine
 set -euo pipefail
+
+MODE=""
+case "${1:-}" in
+    "")        ;;
+    --prepare) MODE=prepare ;;
+    *) echo "usage: $0 [--prepare]" >&2; exit 2 ;;
+esac
 
 LL_DIR="${LITELLM_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 LL_CONFIG="${LL_DIR}/config.yaml"
@@ -46,8 +58,8 @@ if [ ! -r "$LL_CONFIG" ]; then
 fi
 
 # Prefer the venv this repo manages (it has the generated prisma client), then
-# a litellm on PATH, then ~/.local/bin. systemd user units do not put
-# ~/.local/bin on PATH, so `command -v` alone is not enough there.
+# a litellm on PATH, then ~/.local/bin. systemd units do not put ~/.local/bin
+# on PATH, so `command -v` alone is not enough there.
 resolve_bin() {
     local cand
     for cand in \
@@ -61,11 +73,6 @@ resolve_bin() {
     done
     return 1
 }
-
-if ! LL_BIN="$(resolve_bin)"; then
-    echo "ERROR: litellm binary not found (install it with the chezmoi hook)" >&2
-    exit 1
-fi
 
 # Read one KEY=value without sourcing the file (it is not ours to execute).
 # Missing keys are reported later, not fatal: litellm only needs the keys the
@@ -153,33 +160,89 @@ if [ -z "$MASTER_KEY" ]; then
     exit 1
 fi
 
-# --- 1) PostgreSQL -----------------------------------------------------------
+gather_keys() {
+    NEARAI_API_KEY=""
+    DEEPINFRA_API_KEY=""
+    OPENROUTER_API_KEY=""
+    if [ -n "$BWS_TOKEN" ]; then
+        # A token means this machine is keeper-enrolled: never fall back to a
+        # stale env file behind its back. Fail so systemd retries, and so the
+        # failure is visible instead of a proxy serving on expired keys.
+        if ! sm_keys; then
+            echo "ERROR: could not fetch upstream keys from Bitwarden SM" >&2
+            exit 1
+        fi
+        log "upstream keys: Bitwarden Secrets Manager (keeper token)"
+    elif [ -n "$ENV_FILE" ]; then
+        log "upstream keys: ${ENV_FILE}"
+        NEARAI_API_KEY="$(read_key "$ENV_FILE" NEARAI_API_KEY)"
+        DEEPINFRA_API_KEY="$(read_key "$ENV_FILE" DEEPINFRA_API_KEY)"
+        OPENROUTER_API_KEY="$(read_key "$ENV_FILE" OPENROUTER_API_KEY)"
+    else
+        warn "no keeper token and no env file: upstream API keys will be empty"
+    fi
+    export NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY
+    export LITELLM_MASTER_KEY="$MASTER_KEY"
+}
+
+# --- PostgreSQL -------------------------------------------------------------
 # Optional: without docker (or with the daemon down) the proxy still serves
 # model traffic, but virtual keys and spend logs have nowhere to go.
 # No `docker ps --format` here on purpose: this file is a chezmoi template, so
 # Go-template braces would be eaten before the shell sees them.
 # `container ls -q --filter` answers the same question without braces.
-if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+DB_PASS_FILE="${LL_DIR}/db_password.txt"
+DB_PASS=""
+NEW_DB_PASS=0
+
+ensure_db_password() {
+    if [ -s "$DB_PASS_FILE" ]; then
+        DB_PASS="$(tr -d '[:space:]' < "$DB_PASS_FILE")"
+        return 0
+    fi
+    DB_PASS="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+    (umask 077 && printf '%s\n' "$DB_PASS" > "$DB_PASS_FILE")
+    NEW_DB_PASS=1
+    log "generated a machine-local database password (${DB_PASS_FILE})"
+}
+
+ensure_postgres() {
+    DATABASE_URL=""
+    if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+        warn "docker unavailable: running without a database (virtual keys disabled)"
+        return 0
+    fi
+    ensure_db_password
+
     if [ -n "$(docker container ls --quiet --filter "name=^${DB_CONTAINER}$")" ]; then
         log "postgres: already running ($DB_CONTAINER)"
+    elif docker container inspect "$DB_CONTAINER" >/dev/null 2>&1; then
+        log "postgres: starting existing container"
+        docker start "$DB_CONTAINER" >/dev/null
     else
-        if docker container inspect "$DB_CONTAINER" >/dev/null 2>&1; then
-            log "postgres: starting existing container"
-            docker start "$DB_CONTAINER" >/dev/null
-        else
-            log "postgres: creating container ($DB_IMAGE)"
-            docker run -d --name "$DB_CONTAINER" -p "127.0.0.1:${DB_PORT}:5432" \
-                -e POSTGRES_USER=litellm \
-                -e POSTGRES_PASSWORD=litellm \
-                -e POSTGRES_DB=litellm \
-                "$DB_IMAGE" >/dev/null
+        log "postgres: creating container ($DB_IMAGE)"
+        # POSTGRES_PASSWORD is only read on first initialisation. It goes in
+        # through a 0600 --env-file rather than `-e VAR=value`, so it never
+        # appears in docker's argv (readable from ps while the container
+        # starts) and never in this source file.
+        env_file="$(umask 077 && mktemp "${TMPDIR:-/tmp}/litellm-db-env.XXXXXX")"
+        {
+            printf 'POSTGRES_USER=litellm\n'
+            printf 'POSTGRES_PASSWORD=%s\n' "$DB_PASS"
+            printf 'POSTGRES_DB=litellm\n'
+        } > "$env_file"
+        if ! docker run -d --name "$DB_CONTAINER" -p "127.0.0.1:${DB_PORT}:5432" \
+                --env-file "$env_file" "$DB_IMAGE" >/dev/null; then
+            rm -f "$env_file"
+            echo "ERROR: could not create the ${DB_CONTAINER} container" >&2
+            exit 1
         fi
+        rm -f "$env_file"
     fi
 
     db_ready=0
     for _ in $(seq 1 30); do
         if docker exec "$DB_CONTAINER" pg_isready -U litellm >/dev/null 2>&1; then
-            log "postgres: ready"
             db_ready=1
             break
         fi
@@ -188,11 +251,74 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     if [ "$db_ready" -ne 1 ]; then
         warn "postgres container ${DB_CONTAINER} did not become ready"
     fi
-else
-    warn "docker unavailable: starting without a database (virtual keys disabled)"
+
+    # A container created before this password existed still has the old fixed
+    # one; rotate it once so the proxy (which uses the file) can connect.
+    if [ "$NEW_DB_PASS" -eq 1 ] && [ "$db_ready" -eq 1 ]; then
+        # SQL on stdin, not -c: the new password must not land in psql's argv.
+        if ! printf "ALTER USER litellm PASSWORD '%s';\n" "$DB_PASS" \
+                | PGPASSWORD=litellm docker exec -i -e PGPASSWORD \
+                    "$DB_CONTAINER" psql -U litellm -d litellm >/dev/null 2>&1; then
+            warn "could not rotate the database password on an existing container;"
+            warn "  recreate it to pick the generated one: docker rm -f ${DB_CONTAINER}"
+        fi
+    fi
+
+    DATABASE_URL="postgresql://litellm:${DB_PASS}@127.0.0.1:${DB_PORT}/litellm"
+    export DATABASE_URL
+}
+
+# --- proxy ------------------------------------------------------------------
+# Keys never reach curl's argv: the Authorization header is fed through stdin.
+http_ok() {
+    if [ -n "${1:-}" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$1" \
+            | curl -sf --config - "http://127.0.0.1:${LL_PORT}/v1/models" \
+                >/dev/null 2>&1
+    else
+        curl -sf "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1
+    fi
+}
+
+write_runtime_env() {
+    local dir="${RUNTIME_DIRECTORY:-}" file
+    if [ -z "$dir" ]; then
+        echo "ERROR: --prepare needs systemd's RUNTIME_DIRECTORY" >&2
+        exit 1
+    fi
+    file="${dir}/env"
+    (
+        umask 077
+        {
+            printf 'NEARAI_API_KEY=%s\n' "$NEARAI_API_KEY"
+            printf 'DEEPINFRA_API_KEY=%s\n' "$DEEPINFRA_API_KEY"
+            printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY"
+            printf 'LITELLM_MASTER_KEY=%s\n' "$MASTER_KEY"
+            if [ -n "${DATABASE_URL:-}" ]; then
+                printf 'DATABASE_URL=%s\n' "$DATABASE_URL"
+            fi
+        } > "$file"
+    )
+    chmod 0600 "$file"
+    log "wrote the proxy environment to ${file} (0600, tmpfs)"
+}
+
+if [ "$MODE" = "prepare" ]; then
+    gather_keys
+    ensure_postgres
+    write_runtime_env
+    exit 0
 fi
 
-# --- 2) litellm --------------------------------------------------------------
+# --- manual mode ------------------------------------------------------------
+if ! LL_BIN="$(resolve_bin)"; then
+    echo "ERROR: litellm binary not found (install it with the chezmoi hook)" >&2
+    exit 1
+fi
+
+ensure_postgres
+gather_keys
+
 # Decide whether the proxy needs to be (re)started:
 #   - not running                                    -> start
 #   - config.yaml newer than the process start time  -> restart
@@ -219,35 +345,9 @@ fi
 
 if [ "$need_start" -eq 1 ]; then
     log "litellm: starting"
-    NEARAI_API_KEY=""
-    DEEPINFRA_API_KEY=""
-    OPENROUTER_API_KEY=""
-    if [ -n "$BWS_TOKEN" ]; then
-        # A token means this machine is keeper-enrolled: never fall back to a
-        # stale env file behind its back. Fail so systemd retries, and so the
-        # failure is visible instead of a proxy serving on expired keys.
-        if ! sm_keys; then
-            echo "ERROR: could not fetch upstream keys from Bitwarden SM" >&2
-            exit 1
-        fi
-        log "litellm: upstream keys from Bitwarden Secrets Manager (keeper token)"
-    elif [ -n "$ENV_FILE" ]; then
-        log "litellm: reading upstream keys from ${ENV_FILE}"
-        NEARAI_API_KEY="$(read_key "$ENV_FILE" NEARAI_API_KEY)"
-        DEEPINFRA_API_KEY="$(read_key "$ENV_FILE" DEEPINFRA_API_KEY)"
-        OPENROUTER_API_KEY="$(read_key "$ENV_FILE" OPENROUTER_API_KEY)"
-    else
-        warn "no keeper token and no env file: upstream API keys will be empty"
-    fi
-    export NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY
-    export LITELLM_MASTER_KEY="$MASTER_KEY"
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-        export DATABASE_URL="postgresql://litellm:litellm@127.0.0.1:${DB_PORT}/litellm"
-    fi
     nohup "$LL_BIN" --config "${LL_CONFIG}" \
         --port "$LL_PORT" --host 127.0.0.1 >> "${LL_LOG}" 2>&1 &
     disown
-
     for _ in $(seq 1 60); do
         if curl -sf "http://127.0.0.1:${LL_PORT}/health/readiness" >/dev/null 2>&1; then
             log "litellm: ready"
@@ -257,15 +357,12 @@ if [ "$need_start" -eq 1 ]; then
     done
 fi
 
-# --- 3) Health summary -------------------------------------------------------
 VK="$(cat "${LL_VKEY}" 2>/dev/null || true)"
-if [ -n "$VK" ] && curl -sf -H "Authorization: Bearer ${VK}" \
-        "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1; then
+if [ -n "$VK" ] && http_ok "$VK"; then
     log "OK: litellm serving models on :${LL_PORT}"
     exit 0
 fi
-if curl -sf -H "Authorization: Bearer ${MASTER_KEY}" \
-        "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1; then
+if http_ok "$MASTER_KEY"; then
     log "OK: litellm serving models on :${LL_PORT} (master key)"
     exit 0
 fi

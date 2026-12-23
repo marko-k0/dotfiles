@@ -286,23 +286,32 @@ litellm = true
 The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
 builds `~/.litellm/.venv` from the pinned
 `litellm[proxy,extra-proxy]` version in `software.yaml`, generates
-`~/.litellm/master_key.txt` once (`0600`) and reconciles
-`litellm-gateway.service`. The unit is a SYSTEM unit (runs as your login user,
-installed into `/etc/systemd/system` by the hook) because it depends on the
-secret keeper: `Requires=bws-key.service` + `After=bws-key.service`, so its
-start job **queues** until the keeper is armed and the gateway starts by
-itself the moment the token is entered. The unit runs `~/.litellm/up.sh`,
-which starts PostgreSQL in the `litellm-db` container on `127.0.0.1:5433`
-(virtual keys, spend logs) and then the proxy; an already-running proxy is
-left alone unless `config.yaml` changed.
+`~/.litellm/master_key.txt` and `~/.litellm/db_password.txt` once (`0600`
+each), and reconciles `litellm-gateway.service`.
 
-Upstream keys are fetched from Bitwarden Secrets Manager at start, not
-rendered into a file: systemd hands the unit a read-only copy of the keeper's
-token (`LoadCredential=bws-token:/run/bws-key/access-token`) and `up.sh` makes
-one `bws secret list` call, indexing the result by the UUIDs in
-`software.yaml` (SM allows duplicate names). The keys reach the proxy through
-its process environment only; nothing is written to disk. A rejected token
-fails the unit (systemd retries) instead of serving on stale keys.
+The unit is a SYSTEM unit (runs as your login user, installed into
+`/etc/systemd/system` by the hook) and the proxy is its **tracked** process:
+`Type=simple`, `Restart=on-failure`, so a crash is restarted instead of
+silently taking the gateway down. `ExecStartPre=up.sh --prepare` does the
+one-off work on every start: starts PostgreSQL in the `litellm-db` container
+on `127.0.0.1:5433` (virtual keys, spend logs), fetches the upstream keys, and
+writes the proxy environment (`0600`, tmpfs) to the unit's
+`RuntimeDirectory`; systemd then execs the proxy with exactly that
+environment.
+
+With the keeper enabled (`bws = true`) the unit also carries
+`Requires=bws-key.service` + `After=bws-key.service` and
+`LoadCredential=bws-token:/run/bws-key/access-token`, so its start job
+**queues** until the keeper is armed and the gateway starts by itself the
+moment the token is entered. `up.sh` then makes one `bws secret list` call and
+indexes the result by the UUIDs in `software.yaml` (SM allows duplicate
+names). Without `bws = true` the keeper lines are not rendered at all and the
+keys come from an env file, so `litellm = true` alone still works on a machine
+that never enrolled.
+
+The PostgreSQL password is generated per machine and never a fixed literal:
+`DATABASE_URL` and the container both use `db_password.txt`, so another local
+account cannot connect to the published loopback port with a known password.
 
 Enroll a machine (the keeper steps themselves are under *Attended secret
 keeper* above):
@@ -336,7 +345,8 @@ curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
 Disable: set `litellm = false`, apply (the config and unit asset become
 ignored), then `sudo systemctl disable --now litellm-gateway.service`,
 `sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
-and, if the spend logs are disposable, `docker rm -f litellm-db`.
+(which also discards `db_password.txt`, so recreate the container if you keep
+it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
 
 ## What's included
 
