@@ -825,6 +825,12 @@ bws_server_identity = "https://identity.bitwarden.eu"
 Unset means the US defaults. Do not run `bws config …` by hand on a managed
 machine: the next apply overwrites it.
 
+`bws` also keeps per-token profiles: with a token in the environment it looks
+up a profile named after the token's access-token id, and only falls back to
+`default` when that profile is absent. Because this file is managed, only
+`default` ever exists — a manual `bws config …` that adds a token-named profile
+is reverted by the next apply.
+
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine
 access token** only in tmpfs, entered by a human once per boot. Designed for
