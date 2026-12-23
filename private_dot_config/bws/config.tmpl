@@ -1,0 +1,12 @@
+{{- /*
+  bws (Bitwarden Secrets CLI) server endpoints. The CLI keeps no region logic of
+  its own: it talks to the US hosts unless told otherwise, and BWS_SERVER_URL
+  points BOTH api and identity at one host, which cannot express the EU cloud
+  (identity.bitwarden.eu vs api.bitwarden.eu). Self-hosted instances set both
+  keys explicitly instead.
+*/ -}}
+{{- $api := index . "bws_server_api" | default "https://api.bitwarden.com" -}}
+{{- $idn := index . "bws_server_identity" | default "https://identity.bitwarden.com" -}}
+[profiles.default]
+server_api = "{{ $api }}"
+server_identity = "{{ $idn }}"
