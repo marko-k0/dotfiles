@@ -247,6 +247,9 @@ packages:
     - util-linux
     - bpftrace
     - perf
+    # bwrap, for ~/.local/bin/jcode-sandbox (the Debian list carries it above;
+    # Arch needs the package name spelled out, and AppArmor does not gate it).
+    - bubblewrap
   # Raspbian: lighter, vim-only setup (no mise-managed tools there)
   raspbian:
     - fish

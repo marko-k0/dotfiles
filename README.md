@@ -425,7 +425,7 @@ Mount list, which is the whole policy:
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
-| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` | ro | the toolchain |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
 | `~/.jcode/config.toml` | ro | providers and models you already configured |
 | `~/.cache` | rw | `$STATE/cache` on disk, so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
@@ -435,23 +435,34 @@ Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
 is capped at 512 MiB (`JCODE_SANDBOX_HOME_SIZE`, iec units) and why the language
 caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
 files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
-secrets. The cwd must be under the workspace, so a session cannot be started in
-a directory the sandbox does not mount.
+secrets. The environment is cleared too, so a key exported in your shell does
+not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
+The cwd must be under the workspace, so a session cannot be started in a
+directory the sandbox does not mount.
 
-With omnigent the ACP command becomes
-`command: jcode-sandbox acp --provider-profile litellm`, which keeps the harness
-inside the same mount list. omnigent's own `os_env.sandbox` only wraps its
-`sys_os_*` tools, so it does not cover a harness child.
+With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
+ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
+workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle with
+`os_env.sandbox` is the supported path there. Do not configure both.
 
 What this does not do: it does not namespace the network (the agent has to reach
-the model gateway), so it is write and read containment, not egress control.
-It shares the host kernel, so it is not a boundary against a kernel exploit.
+the model gateway), so it is write, read and environment containment, not egress
+control. It shares the host kernel, so it is not a boundary against a kernel
+exploit.
 
-jcode is deliberately not in `mise.tools`: release builds self-update (`jcode
-update`, auto-update on by default), which a pinned lock would fight, and the
-install path is a symlink into `~/.jcode/builds/current` that the wrapper
-resolves at runtime. To pin it anyway, add `"github:1jehuang/jcode"` to
-`mise.tools` and set `[features] check_updates = false` in `~/.jcode/config.toml`.
+jcode itself is not managed here, and deliberately not in `mise.tools`: the
+release tarball's binary is `jcode-linux-x86_64.bin`, so a mise pin installs
+shims named `jcode-linux-x86_64` and `jcode-linux-x86_64.bin` and never a
+`jcode` command, which breaks the CLI name and the harness omnigent runs. It
+comes from its own installer and self-updates:
+
+```bash
+curl -fsSL https://jcode.sh/install | bash     # ~/.local/bin/jcode
+jcode update                                   # the version is not pinned
+```
+
+The wrapper passes `--no-update`, so an update never runs from inside the
+sandbox, where the install tree is read-only.
 
 ### Neovim plugins
 

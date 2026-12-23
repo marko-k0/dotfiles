@@ -15,16 +15,19 @@
 # What it can reach:
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
 #   - the toolchain, read-only (~/.local/bin, ~/.local/share/mise, ~/.gitconfig)
-#   - its own state, read-write (sessions, socket, logs), separate from ~/.jcode
+#   - its own state, read-write (sessions, socket, caches), separate from ~/.jcode
 #   - ~/.jcode/config.toml, read-only, for the providers and models you already
 #     configured (it holds the local gateway key, which is loopback-only)
 #   - /usr, /etc, /dev, /proc
-# Everything else in $HOME is a tmpfs: no ~/.ssh, no ~/.config/jcode env files,
-# no ~/.jcode history or account pool, no ~/.omnigent or fish secrets.
+# Everything else in $HOME is an empty tmpfs: no ~/.ssh, no ~/.config/jcode env
+# files, no ~/.jcode history or account pool, no ~/.omnigent and no fish
+# secrets. The environment is cleared too, so a key exported in your shell does
+# not travel into the sandbox; name what you need in
+# JCODE_SANDBOX_ENV_PASSTHROUGH.
 #
 # The network is shared on purpose: the agent has to reach the model gateway.
-# This sandbox contains writes and file reads, not egress. See the README for
-# what that does and does not buy.
+# This sandbox contains writes, file reads and inherited environment, not egress.
+# See the README for what that does and does not buy.
 set -euo pipefail
 
 WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
@@ -39,16 +42,40 @@ HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
 
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
 
-# Release builds install ~/.local/bin/jcode as a symlink into the self-updating
-# build tree (~/.jcode/builds/current/jcode), so bind the resolved directory and
-# exec the resolved path; ~/.local/bin is bound too, for the shims beside it.
+# Resolve the real binary, not a launcher. A mise shim for a GitHub-backend
+# tool is a symlink to mise itself, so `readlink -f` on one would hand bwrap
+# `mise` and jcode's flags would be rejected.
 JCODE_BIN="$(readlink -f "$(command -v jcode || true)" 2>/dev/null || true)"
-[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || die "jcode not found on PATH"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || die "jcode not found (install it: curl -fsSL https://jcode.sh/install | bash)"
+case "$(basename "$JCODE_BIN")" in
+    mise) die "resolved '$JCODE_BIN' is the mise launcher, not the jcode binary" ;;
+esac
 JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
 [ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
 
+# Mounts that only exist on some machines must not abort every session.
+OPTIONAL_RO=()
+if [ -e "$HOME/.gitconfig" ]; then
+    OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
+fi
+
 sandbox() {
+    local env_args=(
+        --setenv HOME "$HOME"
+        --setenv PATH "$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
+        --setenv TERM "${TERM:-dumb}"
+        --setenv JCODE_HOME "$JHOME"
+        --setenv JCODE_RUNTIME_DIR "$RUN"
+    )
+    # Cleared environment: the sandbox gets only the names listed here, so an
+    # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
+    local name
+    for name in LANG LC_ALL TZ ${JCODE_SANDBOX_ENV_PASSTHROUGH:-}; do
+        [ -n "${!name:-}" ] && env_args+=(--setenv "$name" "${!name}")
+    done
     bwrap \
+        --clearenv \
+        "${env_args[@]}" \
         --ro-bind /usr /usr \
         --ro-bind /etc /etc \
         --symlink usr/bin /bin \
@@ -64,17 +91,13 @@ sandbox() {
         --bind "$STATE/cache" "$HOME/.cache" \
         --ro-bind "$HOME/.local/bin" "$HOME/.local/bin" \
         --ro-bind "$HOME/.local/share/mise" "$HOME/.local/share/mise" \
-        --ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig" \
+        "${OPTIONAL_RO[@]}" \
         --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
         --bind "$STATE" "$STATE" \
         --ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
-        --setenv HOME "$HOME" \
-        --setenv JCODE_HOME "$JHOME" \
-        --setenv JCODE_RUNTIME_DIR "$RUN" \
-        --setenv PATH "$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin" \
         -- "$@"
 }
 
@@ -88,8 +111,8 @@ prepare_state() {
 
 if [ "${1:-}" = "--status" ]; then
     prepare_state
-    printf 'workspace: %s\nstate: %s\n' "$WORKSPACE" "$STATE"
-    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- cache fs:"; df -h "$HOME/.cache" | tail -1'
+    printf 'binary: %s\nworkspace: %s\nstate: %s\n' "$JCODE_BIN" "$WORKSPACE" "$STATE"
+    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo'
     exit 0
 fi
 
