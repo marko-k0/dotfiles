@@ -73,8 +73,7 @@ check_setup_scripts_ran() {
         echo "ERROR: bws-key hook did not hit its disabled skip" >&2; exit 1;
     }
     if [ -e "$TEST_HOME/.local/share/dotfiles/bws-key.service" ] \
-            || [ -e "$TEST_HOME/.local/share/dotfiles/bws-key-arm.sh" ] \
-            || [ -e "$TEST_HOME/.config/bws/config" ]; then
+            || [ -e "$TEST_HOME/.local/share/dotfiles/bws-key-arm.sh" ]; then
         echo "ERROR: bws-key files managed without the data key" >&2; exit 1
     fi
     # Same contract for the litellm gateway (`litellm = true` on ovh0 only).

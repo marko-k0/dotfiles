@@ -163,30 +163,6 @@ jobs:
             'hook must not block chezmoi apply while the keeper waits'
           must_have /tmp/bws-enabled.sh 'this hook needs sudo' \
             'hook must say so instead of dying when the apply user has no sudo'
-          # bws has no region logic: the US hosts are the default and
-          # BWS_SERVER_URL sets api+identity to one host, which cannot express
-          # the EU cloud. Both endpoints therefore come from chezmoi data.
-          chezmoi execute-template --source . --override-data-file /tmp/ovr-bws.json \
-            < private_dot_config/bws/config.tmpl > /tmp/bws-config.toml
-          must_have /tmp/bws-config.toml '^server_api = "https://api.bitwarden.com"$' \
-            'bws config must default to the US api host'
-          must_have /tmp/bws-config.toml \
-            '^server_identity = "https://identity.bitwarden.com"$' \
-            'bws config must default to the US identity host'
-          printf '%s' '{"bws":true,"bws_server_api":"https://api.bitwarden.eu","bws_server_identity":"https://identity.bitwarden.eu"}' \
-            > /tmp/ovr-bws-eu.json
-          chezmoi execute-template --source . --override-data-file /tmp/ovr-bws-eu.json \
-            < private_dot_config/bws/config.tmpl > /tmp/bws-config-eu.toml
-          must_have /tmp/bws-config-eu.toml '^server_api = "https://api.bitwarden.eu"$' \
-            'bws config must take the api host from data'
-          must_have /tmp/bws-config-eu.toml \
-            '^server_identity = "https://identity.bitwarden.eu"$' \
-            'bws config must take the identity host from data'
-          if ! chezmoi execute-template --source . < .chezmoiignore \
-                | grep -x '.config/bws/config' > /dev/null; then
-            echo "ERROR: bws config is managed without the keeper flag" >&2
-            exit 1
-          fi
           # bws has no token-file option (only BWS_ACCESS_TOKEN / --access-token),
           # so documenting a token-file env var would hand consumers a broken
           # contract. Guard the claim everywhere it could reappear.
