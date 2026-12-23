@@ -1,0 +1,77 @@
+#!/bin/bash
+# bws-key: reconcile the attended Bitwarden SM machine token keeper.
+#
+# Deployed only on machines that opted in with chezmoi data `bws = true`.
+# On those machines this enables+starts bws-key.service (a SYSTEM unit; its
+# whole point is gating service starts when nobody is logged in). Everywhere
+# else it is a no-op.
+#
+# What the keeper gives the machine (see ~/.local/share/dotfiles/bws-key.service
+# for the full contract):
+#   - one attended token entry per boot (console prompt, or over SSH:
+#       sudo systemd-tty-ask-password-agent --query
+#     after which the machine-account token lives root-only in tmpfs
+#     (/run/bws-key/access-token, 0600) until the next reboot
+#   - any service that declares Requires=bws-key.service +
+#     After=bws-key.service queues while the keeper waits and starts
+#     automatically once the key is entered; with nobody logged in nothing
+#     secret-dependent runs (litellm-gateway and agentgateway use this)
+#
+# The token itself is NOT created, rotated or read here: it is entered by the
+# human at boot and used by consumers through the environment, e.g.
+#   BWS_ACCESS_TOKEN="$(cat /run/bws-key/access-token)" bws secret get <uuid>
+# (bws has no token-file option). Enrolling a
+# machine is manual, once:
+#   1. create a machine-account access token in Bitwarden SM
+#      (the bws CLI itself comes from mise: aqua:bitwarden/sdk-sm)
+#   2. set `bws = true` in [data] in ~/.config/chezmoi/chezmoi.toml
+#   3. chezmoi apply, then arm at the next boot prompt
+{{ if not (and (hasKey . "bws") .bws) -}}
+echo "==> [bws-key] not enabled on this machine, skipping"
+exit 0
+{{ else -}}
+set -euo pipefail
+log()  { echo "==> [bws-key] $*"; }
+warn() { echo "WARNING: [bws-key] $*" >&2; }
+
+ARM_SRC="$HOME/.local/share/dotfiles/bws-key-arm.sh"
+ARM_DST=/usr/local/sbin/bws-key-arm
+UNIT_SRC="$HOME/.local/share/dotfiles/bws-key.service"
+UNIT_DST=/etc/systemd/system/bws-key.service
+UNIT=bws-key.service
+
+if ! command -v systemctl >/dev/null 2>&1 || [ ! -d /run/systemd/system ]; then
+    log "no systemd system session (container/WSL?): nothing to reconcile"
+    exit 0
+fi
+
+# Both the unit and the arm script run as root from the system manager, so
+# install root-owned copies outside $HOME. Exact bytes from the repo each
+# apply; the arm script is chmod'd AFTER the move so a partial copy can never
+# be executable.
+if [ ! -r "$ARM_SRC" ] || [ ! -r "$UNIT_SRC" ]; then
+    warn "keeper assets missing under ${UNIT_SRC%/*}; run the chezmoi apply that wrote them"
+    exit 0
+fi
+sudo install -m 0700 -o root -g root "$ARM_SRC" "$ARM_DST"
+sudo install -m 0644 -o root -g root "$UNIT_SRC" "$UNIT_DST"
+
+# Unit file was just (re)installed above; systemd must re-read it.
+sudo systemctl daemon-reload || warn "systemctl daemon-reload failed"
+
+# --no-block matters: while the keeper is 'activating' it is waiting for the
+# human, and a blocking `enable --now` would hang this hook (and therefore
+# every chezmoi apply) until the key is entered. Queue the start and report
+# the resulting state instead.
+if sudo systemctl enable --now --no-block "$UNIT"; then
+    if sudo systemctl is-active --quiet "$UNIT"; then
+        log "keeper armed; /run/bws-key/access-token valid until reboot"
+    else
+        log "keeper waiting for the machine access token"
+        log "attend it with: sudo systemd-tty-ask-password-agent --query"
+        log "(services depending on it are queued and will start after arming)"
+    fi
+else
+    warn "could not enable ${UNIT}; secret-dependent services stay gated off"
+fi
+{{ end -}}
