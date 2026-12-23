@@ -102,6 +102,16 @@ sandbox() {
 }
 
 prepare_state() {
+    # A sandboxed session can rewrite anything under $STATE (it is writable
+    # there), so a later launch must not trust the shape it finds: a symlink at
+    # one of these paths would make bwrap bind whatever it points at. That is
+    # how a session could hand the next one the real $HOME as ~/.cache.
+    local d
+    for d in "$STATE" "$STATE/cache" "$JHOME" "$RUN"; do
+        if [ -L "$d" ]; then
+            die "$d is a symlink; remove it and retry (a sandboxed session can replace these paths)"
+        fi
+    done
     mkdir -p "$JHOME" "$RUN" "$STATE/cache"
     chmod 0700 "$STATE" "$JHOME" "$RUN"
     # Placeholder only: the host's config.toml is bind-mounted over it read-only,
