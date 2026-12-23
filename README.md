@@ -818,7 +818,7 @@ therefore manages `~/.config/bws/config` (only on machines with `bws = true`):
 
 ```toml
 [data]
-bws_server_api = "https://api.bitwarden.eu"          # EU cloud; self-hosted: your hosts
+bws_server_api = "https://api.bitwarden.eu"          # EU cloud
 bws_server_identity = "https://identity.bitwarden.eu"
 ```
 
@@ -828,7 +828,7 @@ machine: the next apply overwrites it.
 `bws` also keeps per-token profiles: with a token in the environment it looks
 up a profile named after the token's access-token id, and only falls back to
 `default` when that profile is absent. Because this file is managed, only
-`default` ever exists — a manual `bws config …` that adds a token-named profile
+`default` ever exists. A manual `bws config …` that adds a token-named profile
 is reverted by the next apply.
 
 Service secrets (provider API keys for the local gateway and credential proxy)
