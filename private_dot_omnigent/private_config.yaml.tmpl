@@ -54,78 +54,17 @@ providers:
     anthropic:
       api_key_ref: env:LITELLM_API_KEY
       base_url: http://127.0.0.1:{{ .services.litellm.port }}
-      models:
-        DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
-        DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash
-        DeepInfra/GLM-5.3-Flash ($0.15/$0.50 M): DeepInfra/GLM-5.3-Flash
-        Near/Claude-Opus-5 ($5.00/$25.00 M): Near/Claude-Opus-5
-        Near/Claude-Sonnet-5 ($2.00/$10.00 M): Near/Claude-Sonnet-5
-        Near/DeepSeek-V4.1-Flash ($0.30/$1.20 M): Near/DeepSeek-V4.1-Flash
-        Near/GLM-5.3-Flash ($0.15/$0.50 M): Near/GLM-5.3-Flash
-        OpenRouter/DeepSeek-V4.1-Flash ($0.11/$0.34 M): OpenRouter/DeepSeek-V4.1-Flash
-        OpenRouter/DeepSeek-V4-Flash ($0.08/$0.17 M): OpenRouter/DeepSeek-V4-Flash
-        OpenRouter/DeepSeek-V4-Pro ($1.04/$2.08 M): OpenRouter/DeepSeek-V4-Pro
-        OpenRouter/GLM-5.3-Flash ($0.08/$0.50 M): OpenRouter/GLM-5.3-Flash
-        OpenRouter/GLM-5.3 ($0.60/$2.50 M): OpenRouter/GLM-5.3
-        OpenRouter/Qwen3.8-Flash ($0.15/$0.47 M): OpenRouter/Qwen3.8-Flash
-        OpenRouter/Kimi-K2.6 ($0.70/$3.50 M): OpenRouter/Kimi-K2.6
-        OpenRouter/GPT-OSS-120B ($0.04/$0.17 M): OpenRouter/GPT-OSS-120B
-        Near/GPT-6-Luna ($0.10/$0.50 M): Near/GPT-6-Luna
-        OpenRouter/GPT-6-Luna ($0.10/$0.50 M): OpenRouter/GPT-6-Luna
-        default: Near/Claude-Sonnet-5
     openai:
       api_key_ref: env:LITELLM_API_KEY
       base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
-      models:
-        DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
-        DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash
-        DeepInfra/GLM-5.3-Flash ($0.15/$0.50 M): DeepInfra/GLM-5.3-Flash
-        Near/Claude-Opus-5 ($5.00/$25.00 M): Near/Claude-Opus-5
-        Near/Claude-Sonnet-5 ($2.00/$10.00 M): Near/Claude-Sonnet-5
-        Near/DeepSeek-V4.1-Flash ($0.30/$1.20 M): Near/DeepSeek-V4.1-Flash
-        Near/GLM-5.3-Flash ($0.15/$0.50 M): Near/GLM-5.3-Flash
-        Near/GPT-5.6-Luna ($0.20/$1.20 M): Near/GPT-5.6-Luna
-        Near/Grok-4.7 ($2.00/$6.00 M): Near/Grok-4.7
-        Near/Kimi-K2.6 ($0.81/$3.85 M): Near/Kimi-K2.6
-        Near/Qwen3.6-35B-A3B ($0.17/$1.10 M): Near/Qwen3.6-35B-A3B
-        OpenRouter/DeepSeek-V4.1-Flash ($0.11/$0.34 M): OpenRouter/DeepSeek-V4.1-Flash
-        OpenRouter/DeepSeek-V4-Flash ($0.08/$0.17 M): OpenRouter/DeepSeek-V4-Flash
-        OpenRouter/DeepSeek-V4-Pro ($1.04/$2.08 M): OpenRouter/DeepSeek-V4-Pro
-        OpenRouter/GLM-5.3-Flash ($0.08/$0.50 M): OpenRouter/GLM-5.3-Flash
-        OpenRouter/GLM-5.3 ($0.60/$2.50 M): OpenRouter/GLM-5.3
-        OpenRouter/Qwen3.8-Flash ($0.15/$0.47 M): OpenRouter/Qwen3.8-Flash
-        OpenRouter/Kimi-K2.6 ($0.70/$3.50 M): OpenRouter/Kimi-K2.6
-        OpenRouter/GPT-OSS-120B ($0.04/$0.17 M): OpenRouter/GPT-OSS-120B
-        Near/GPT-6-Luna ($0.10/$0.50 M): Near/GPT-6-Luna
-        OpenRouter/GPT-6-Luna ($0.10/$0.50 M): OpenRouter/GPT-6-Luna
       wire_api: chat
   litellm-responses:
     kind: key
     openai:
       api_key_ref: env:LITELLM_API_KEY
       base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
-      models:
-        DeepInfra/DeepSeek-V4-Pro ($1.30/$2.60 M): DeepInfra/DeepSeek-V4-Pro
-        DeepInfra/DeepSeek-V4.1-Flash ($0.20/$0.60 M): DeepInfra/DeepSeek-V4.1-Flash
-        DeepInfra/GLM-5.3-Flash ($0.15/$0.50 M): DeepInfra/GLM-5.3-Flash
-        Near/DeepSeek-V4.1-Flash ($0.30/$1.20 M): Near/DeepSeek-V4.1-Flash
-        Near/GLM-5.3-Flash ($0.15/$0.50 M): Near/GLM-5.3-Flash
-        Near/GPT-5.6-Luna ($0.20/$1.20 M): Codex/GPT-5.6-Luna
-        Near/Grok-4.7 ($2.00/$6.00 M): Near/Grok-4.7
-        Near/Kimi-K2.6 ($0.81/$3.85 M): Near/Kimi-K2.6
-        Near/Qwen3.6-35B-A3B ($0.17/$1.10 M): Near/Qwen3.6-35B-A3B
-        OpenRouter/DeepSeek-V4.1-Flash ($0.11/$0.34 M): OpenRouter/DeepSeek-V4.1-Flash
-        OpenRouter/DeepSeek-V4-Flash ($0.08/$0.17 M): OpenRouter/DeepSeek-V4-Flash
-        OpenRouter/DeepSeek-V4-Pro ($1.04/$2.08 M): OpenRouter/DeepSeek-V4-Pro
-        OpenRouter/GLM-5.3-Flash ($0.08/$0.50 M): OpenRouter/GLM-5.3-Flash
-        OpenRouter/GLM-5.3 ($0.60/$2.50 M): OpenRouter/GLM-5.3
-        OpenRouter/Qwen3.8-Flash ($0.15/$0.47 M): OpenRouter/Qwen3.8-Flash
-        OpenRouter/Kimi-K2.6 ($0.70/$3.50 M): OpenRouter/Kimi-K2.6
-        OpenRouter/GPT-OSS-120B ($0.04/$0.17 M): OpenRouter/GPT-OSS-120B
-        Near/GPT-6-Luna ($0.10/$0.50 M): Near/GPT-6-Luna
-        OpenRouter/GPT-6-Luna ($0.10/$0.50 M): OpenRouter/GPT-6-Luna
-        default: Near/GLM-5.3-Flash
       wire_api: responses
+
 security:
   trusted_origins:
 {{- range .omnigent_origins }}
