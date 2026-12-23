@@ -49,6 +49,10 @@ model_list:
       input_cost_per_token: 0.00000017
       output_cost_per_token: 0.00000110
 
+  # Near publishes this model as `openai/gpt-5.6-luna`: that `openai/` is part of
+  # the upstream id, not a litellm provider. litellm removes one prefix per hop,
+  # so a chat request needs `openai/` (provider) + `openai/gpt-5.6-luna` (id). The
+  # responses bridge removes one more, hence the extra prefix on the Codex group.
   - model_name: "Near/GPT-5.6-Luna"
     litellm_params:
       model: openai/openai/gpt-5.6-luna
@@ -130,6 +134,9 @@ model_list:
       input_cost_per_token: 0.0000013
       output_cost_per_token: 0.0000026
 
+  # Three prefixes on purpose: see the note on Near/GPT-5.6-Luna. Codex speaks
+  # /v1/responses, which is bridged to chat and strips an extra `openai/`; with
+  # two it sends `gpt-5.6-luna` and Near answers 400 model not found.
   - model_name: "Codex/GPT-5.6-Luna"
     litellm_params:
       model: openai/openai/openai/gpt-5.6-luna

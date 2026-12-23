@@ -199,8 +199,25 @@ jobs:
           render .chezmoiscripts/run_after_60_litellm.sh.tmpl \
             /tmp/litellm-run_after_60_litellm.sh
           render private_dot_litellm/executable_up.sh.tmpl /tmp/litellm-up.sh
+          render private_dot_litellm/private_config.yaml.tmpl \
+            /tmp/litellm-config.yaml
           mise x shellcheck@0.12.0 -- shellcheck -x \
             /tmp/litellm-run_after_60_litellm.sh /tmp/litellm-up.sh
+
+          # litellm peels one `openai/` per hop and Near publishes the id as
+          # `openai/gpt-5.6-luna`, so the chat group needs two prefixes and the
+          # responses path Codex uses (bridged to chat) needs three. Verified
+          # against the gateway: two on the responses path sends `gpt-5.6-luna`
+          # and three on chat sends `openai/openai/gpt-5.6-luna`, both a 400.
+          for pair in \
+            'Codex/GPT-5.6-Luna|openai/openai/openai/gpt-5.6-luna' \
+            'Near/GPT-5.6-Luna|openai/openai/gpt-5.6-luna'; do
+            group=${pair%%|*}
+            want=${pair#*|}
+            grep -A2 -F "model_name: \"${group}\"" /tmp/litellm-config.yaml \
+              | grep -qF "model: ${want}" || {
+              echo "ERROR: ${group} does not target ${want}" >&2; exit 1; }
+          done
 
           # Values must come from .chezmoidata/software.yaml, not be duplicated.
           # \$ keeps the shell from expanding these: they are literal text that
