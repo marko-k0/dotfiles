@@ -1,0 +1,97 @@
+#!/bin/bash
+# Run jcode inside a bwrap sandbox.
+#
+# jcode runs tools in whichever process owns the agent: `jcode run` builds an
+# in-process agent, an interactive session uses the daemon, and an ACP client
+# gets a daemon spawned for it. Confining only one of those would be theatre, so
+# this wrapper puts the WHOLE process tree in the sandbox, daemon included:
+# every jcode entry point goes through it and no jcode process runs outside.
+#
+#   jcode-sandbox                  # interactive session, sandboxed tools
+#   jcode-sandbox acp ...          # ACP adapter for omnigent
+#   jcode-sandbox run "..."        # one-shot; the agent is in this process
+#   jcode-sandbox --status         # what the sandbox can see
+#
+# What it can reach:
+#   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
+#   - the toolchain, read-only (~/.local/bin, ~/.local/share/mise, ~/.gitconfig)
+#   - its own state, read-write (sessions, socket, logs), separate from ~/.jcode
+#   - ~/.jcode/config.toml, read-only, for the providers and models you already
+#     configured (it holds the local gateway key, which is loopback-only)
+#   - /usr, /etc, /dev, /proc
+# Everything else in $HOME is a tmpfs: no ~/.ssh, no ~/.config/jcode env files,
+# no ~/.jcode history or account pool, no ~/.omnigent or fish secrets.
+#
+# The network is shared on purpose: the agent has to reach the model gateway.
+# This sandbox contains writes and file reads, not egress. See the README for
+# what that does and does not buy.
+set -euo pipefail
+
+WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
+STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+JHOME="$STATE/home"
+RUN="$STATE/run"
+
+die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
+
+# Release builds install ~/.local/bin/jcode as a symlink into the self-updating
+# build tree (~/.jcode/builds/current/jcode), so bind the resolved directory and
+# exec the resolved path; ~/.local/bin is bound too, for the shims beside it.
+JCODE_BIN="$(readlink -f "$(command -v jcode || true)" 2>/dev/null || true)"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || die "jcode not found on PATH"
+JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+[ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
+
+sandbox() {
+    bwrap \
+        --ro-bind /usr /usr \
+        --ro-bind /etc /etc \
+        --symlink usr/bin /bin \
+        --symlink usr/lib /lib \
+        --symlink usr/lib64 /lib64 \
+        --symlink usr/sbin /sbin \
+        --dev /dev \
+        --proc /proc \
+        --tmpfs /tmp \
+        --tmpfs /run \
+        --tmpfs "$HOME" \
+        --ro-bind "$HOME/.local/bin" "$HOME/.local/bin" \
+        --ro-bind "$HOME/.local/share/mise" "$HOME/.local/share/mise" \
+        --ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig" \
+        --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
+        --bind "$STATE" "$STATE" \
+        --ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml" \
+        --bind "$WORKSPACE" "$WORKSPACE" \
+        --chdir "$PWD" \
+        --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
+        --setenv HOME "$HOME" \
+        --setenv JCODE_HOME "$JHOME" \
+        --setenv JCODE_RUNTIME_DIR "$RUN" \
+        --setenv PATH "$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin" \
+        -- "$@"
+}
+
+prepare_state() {
+    mkdir -p "$JHOME" "$RUN"
+    chmod 0700 "$STATE" "$JHOME" "$RUN"
+    # Placeholder only: the host's config.toml is bind-mounted over it read-only,
+    # so nothing jcode does inside can rewrite provider settings or the key.
+    [ -e "$JHOME/config.toml" ] || : > "$JHOME/config.toml"
+}
+
+if [ "${1:-}" = "--status" ]; then
+    prepare_state
+    printf 'workspace: %s\nstate: %s\nsandbox sees in HOME:\n' "$WORKSPACE" "$STATE"
+    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd'
+    exit 0
+fi
+
+# Refuse a working directory the sandbox cannot mount, instead of letting bwrap
+# fail with a bare chdir error.
+case "$PWD" in
+    "$WORKSPACE"|"$WORKSPACE"/*) ;;
+    *) die "cwd $PWD is outside the sandbox workspace $WORKSPACE (set JCODE_SANDBOX_WORKSPACE to widen it)" ;;
+esac
+
+prepare_state
+sandbox "$JCODE_BIN" --no-update "$@"
