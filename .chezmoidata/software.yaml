@@ -282,13 +282,12 @@ services:
       image: postgres:16-alpine
       port: 5433
 
-    # Upstream provider keys live in Bitwarden Secrets Manager, referenced by
-    # UUID (bws secret get takes an id: SM allows duplicate names, so names
-    # are not identifiers). up.sh fetches them once at unit start with the
-    # keeper's token and exports them to the proxy; nothing is written to
-    # disk. master_key.txt is deliberately NOT here: it is machine-local,
-    # generated once by the hook (rotating it centrally would break saved
-    # client keys).
+    # Upstream provider keys, referenced by Bitwarden SM secret id: SM allows
+    # duplicate names, so ids are the only stable handle. `up.sh --prepare`
+    # resolves them on every start, with the keeper's token, into the unit's
+    # 0600 tmpfs env file; no value is ever written to disk. master_key.txt is
+    # not here: it is machine-local, and rotating it centrally would invalidate
+    # saved client keys.
     keys:
       near: "ebf46612-fef6-4ae5-a84c-138e7371f6b8"
       deepinfra: "97d4d359-26ec-4196-8c53-42d248ee131a"
