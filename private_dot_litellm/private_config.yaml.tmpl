@@ -7,10 +7,12 @@
 # the upstream so pickers show provenance, and `model_group_alias` keeps the
 # older spaced names working.
 #
-# Credentials are environment references (`os.environ/VAR`), never literals:
-# up.sh loads NEARAI_API_KEY, DEEPINFRA_API_KEY and OPENROUTER_API_KEY from a
-# machine-local env file that chezmoi does not manage. A provider whose key is
-# missing simply fails at request time; the gateway still starts.
+# Credentials are environment references (`os.environ/VAR`), never literals.
+# At start, up.sh fetches NEARAI_API_KEY, DEEPINFRA_API_KEY and
+# OPENROUTER_API_KEY from Bitwarden Secrets Manager (ids in
+# .chezmoidata/software.yaml) using the machine token the keeper hands the
+# unit, and exports them to this process; nothing is written to disk. A
+# machine with no keeper enrollment falls back to an env file instead.
 
 # LiteLLM proxy config: Near AI Cloud + DeepInfra, curated for Omnigent/Pi.
 # Model names are prefixed with the provider so the picker shows provenance.

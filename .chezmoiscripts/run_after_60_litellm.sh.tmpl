@@ -70,53 +70,49 @@ if [ ! -s "$LL_DIR/master_key.txt" ]; then
     (umask 077 && printf 'sk-%s\n' "$key" > "$LL_DIR/master_key.txt")
 fi
 
-# Where the upstream keys go. This is the only moment the apply output can say
-# it, so say it every time something is missing rather than only on first run.
-LL_ENV=""
-for cand in "$HOME/.litellm/env" "$HOME/.omnigent/env"; do
-    if [ -r "$cand" ]; then
-        LL_ENV="$cand"
-        break
-    fi
-done
-missing=""
-for key in NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY; do
-    if [ -z "$LL_ENV" ] || ! grep -qE "^[[:space:]]*${key}=" "$LL_ENV"; then
-        missing="${missing} ${key}"
-    fi
-done
-if [ -n "$missing" ]; then
-    warn "no upstream key for:${missing}"
-    if [ -n "$LL_ENV" ]; then
-        warn "add the missing keys to ${LL_ENV} (chezmoi never manages it):"
-        warn "  printf 'DEEPINFRA_API_KEY=...\n' >> ${LL_ENV}   # one line per key"
-    else
-        warn "put them in ~/.litellm/env, which chezmoi never manages:"
-        warn "  install -m 600 /dev/null ~/.litellm/env"
-        warn "  printf 'NEARAI_API_KEY=...\nDEEPINFRA_API_KEY=...\nOPENROUTER_API_KEY=...\n' \\"
-        warn "    >> ~/.litellm/env"
-    fi
-    warn "then: systemctl --user restart litellm-gateway.service"
+# Upstream keys are no longer rendered at apply time: the unit fetches them
+# from Bitwarden Secrets Manager when it starts, using the machine token the
+# keeper (bws-key.service) hands it. Nothing to check here except whether the
+# keeper is armed, because until then the unit's start job simply queues.
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
+        && sudo systemctl is-active --quiet bws-key.service; then
+    log "keeper armed: provider keys are fetched from Bitwarden SM at start"
 else
-    log "upstream keys: ${LL_ENV}"
+    warn "bws-key.service is not armed on this machine"
+    warn "  the gateway's start job queues until the keeper gets its token:"
+    warn "  sudo systemd-tty-ask-password-agent --query"
+    warn "  to enroll this machine for the keeper:"
+    warn "  1. set  [data] bws = true  in ~/.config/chezmoi/chezmoi.toml"
+    warn "  2. chezmoi apply"
+    warn "  3. sudo systemd-tty-ask-password-agent --query"
 fi
 
-# Unit file is written by chezmoi just before this runs, so systemd has to
-# re-read it. `restart` (not `start`) matters: up.sh is a oneshot, so a config
-# change only reaches the proxy when the unit runs again, and up.sh itself
-# decides whether the running proxy needs replacing.
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
-        && systemctl --user show-environment >/dev/null 2>&1; then
-    systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed"
-    systemctl --user enable litellm-gateway.service >/dev/null 2>&1 \
-        || warn "could not enable litellm-gateway.service"
-    if systemctl --user restart litellm-gateway.service; then
-        log "systemd: litellm-gateway.service is active"
-        exit 0
+# The unit is a SYSTEM unit: it gates on bws-key.service, and dependencies do
+# not cross systemd managers (user units cannot Requires= a system unit).
+# chezmoi cannot write /etc, so the rendered copy ships as an asset and is
+# installed here. `restart` (not `start`) matters: up.sh is a oneshot, so a
+# config change only reaches the proxy when the unit runs again.
+UNIT_SRC="$HOME/.local/share/dotfiles/litellm-gateway.service"
+UNIT_DST=/etc/systemd/system/litellm-gateway.service
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if [ ! -r "$UNIT_SRC" ]; then
+        warn "unit asset missing at ${UNIT_SRC} (chezmoi apply first)"
+    else
+        sudo install -m 0644 "$UNIT_SRC" "$UNIT_DST"
+        sudo systemctl daemon-reload || warn "daemon-reload failed"
+        sudo systemctl enable litellm-gateway.service >/dev/null 2>&1 \
+            || warn "could not enable litellm-gateway.service"
+        # --no-block: while the keeper waits for its token this unit's start
+        # job queues, and `chezmoi apply` must not block on a human. A queued
+        # or failed start is visible in the journal, which is where it belongs.
+        if sudo systemctl restart --no-block litellm-gateway.service; then
+            log "systemd: litellm-gateway.service (re)start requested"
+            exit 0
+        fi
+        warn "systemctl restart failed; starting the gateway directly"
     fi
-    warn "systemctl restart failed; starting the gateway directly"
 else
-    log "no systemd user session: starting the gateway directly"
+    log "no systemd: starting the gateway directly"
 fi
 
 bash "$LL_DIR/up.sh"

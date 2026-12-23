@@ -1,0 +1,41 @@
+[Unit]
+Description=Local litellm gateway (Near + DeepInfra + OpenRouter) with PostgreSQL backend
+Documentation=file://{{ .chezmoi.homeDir }}/.litellm/config.yaml
+# Requires=, not Wants=, is the whole gate: the keeper holds the Bitwarden SM
+# machine token in tmpfs and waits for a human once per boot, and this unit's
+# start job QUEUES behind it. An unattended boot therefore never starts the
+# gateway without upstream credentials, and never fails either: it starts by
+# itself the moment the token is entered.
+Requires=bws-key.service
+After=bws-key.service network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+# up.sh is the whole story: it starts the database container if needed, starts
+# the proxy, and leaves an already-running proxy alone when config.yaml did not
+# change. Type=oneshot because the script exits once the service is healthy;
+# RemainAfterExit keeps the unit "active" so ExecStop can tear it down.
+Type=oneshot
+RemainAfterExit=yes
+User={{ .chezmoi.username }}
+# The keeper keeps the token root-only in tmpfs. systemd reads it as root and
+# hands this unit a read-only copy at $CREDENTIALS_DIRECTORY/bws-token, so the
+# gateway can fetch provider keys without the token ever sitting in a file the
+# unit's user could read, or on a command line.
+LoadCredential=bws-token:/run/bws-key/access-token
+# The token reaches up.sh (and the proxy it starts) through the environment
+# only; up.sh fetches the provider keys with it and writes nothing to disk.
+# A plain assignment (not `export VAR="$(...)"`) is deliberate: with export the
+# exit status is the builtin's own, so a failed read would silently yield an
+# empty token. Here the substitution's status decides, hence `|| exit 1`.
+ExecStart=/bin/bash -c 'BWS_ACCESS_TOKEN="$(cat "$CREDENTIALS_DIRECTORY/bws-token")" || exit 1; export BWS_ACCESS_TOKEN; exec {{ .chezmoi.homeDir }}/.litellm/up.sh'
+ExecStop=/bin/bash -c 'pkill -f "litellm --config {{ .chezmoi.homeDir }}/.litellm/config.yaml" || true'
+TimeoutStartSec=300
+TimeoutStopSec=30
+# Cheap hardening: the proxy runs as the login user and needs its home for the
+# venv, config and log, so ProtectHome/ProtectSystem would break it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

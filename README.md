@@ -35,7 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
-| `run_after_60_litellm.sh.tmpl` | local model gateway venv + systemd user unit (only where data `litellm = true`) |
+| `run_after_60_litellm.sh.tmpl` | local model gateway venv + system unit, keeper-gated (data `litellm = true`) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -286,27 +286,40 @@ litellm = true
 The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
 builds `~/.litellm/.venv` from the pinned
 `litellm[proxy,extra-proxy]` version in `software.yaml`, generates
-`~/.litellm/master_key.txt` once (`0600`), enables the `litellm-gateway.service`
-user unit and restarts it. The unit runs `~/.litellm/up.sh`, which starts
-PostgreSQL in the `litellm-db` container on `127.0.0.1:5433` (virtual keys,
-spend logs) and then the proxy; an already-running proxy is left alone unless
-`config.yaml` changed.
+`~/.litellm/master_key.txt` once (`0600`) and reconciles
+`litellm-gateway.service`. The unit is a SYSTEM unit (runs as your login user,
+installed into `/etc/systemd/system` by the hook) because it depends on the
+secret keeper: `Requires=bws-key.service` + `After=bws-key.service`, so its
+start job **queues** until the keeper is armed and the gateway starts by
+itself the moment the token is entered. The unit runs `~/.litellm/up.sh`,
+which starts PostgreSQL in the `litellm-db` container on `127.0.0.1:5433`
+(virtual keys, spend logs) and then the proxy; an already-running proxy is
+left alone unless `config.yaml` changed.
 
-Upstream keys are read from a machine-local env file, never from this repo.
-`up.sh` uses the first readable one of `~/.litellm/env` and `~/.omnigent/env`,
-one `KEY=value` per line:
+Upstream keys are fetched from Bitwarden Secrets Manager at start, not
+rendered into a file: systemd hands the unit a read-only copy of the keeper's
+token (`LoadCredential=bws-token:/run/bws-key/access-token`) and `up.sh` makes
+one `bws secret list` call, indexing the result by the UUIDs in
+`software.yaml` (SM allows duplicate names). The keys reach the proxy through
+its process environment only; nothing is written to disk. A rejected token
+fails the unit (systemd retries) instead of serving on stale keys.
+
+Enroll a machine (the keeper steps themselves are under *Attended secret
+keeper* above):
 
 ```bash
-install -m 600 /dev/null ~/.litellm/env
-printf 'NEARAI_API_KEY=...\nDEEPINFRA_API_KEY=...\nOPENROUTER_API_KEY=...\n' \
-  >> ~/.litellm/env
-chezmoi apply
+# in ~/.config/chezmoi/chezmoi.toml:
+#   [data]
+#   litellm = true
+#   bws = true
+chezmoi apply                                # config + unit install/enable
+sudo systemd-tty-ask-password-agent --query  # arm the keeper; gateway starts
 ```
 
-(`NEARAI_API_KEY` and `OPENAI_API_KEY` are the same Near AI Cloud key.) Every
-`chezmoi apply` and `chezmoi update` prints the same reminder: which keys are
-still missing, and the exact commands to add them. Once all three are present it
-reports the env file in use instead, so the hint never becomes noise.
+Without a keeper token `up.sh` still accepts an env file (`$LITELLM_ENV_FILE`,
+`~/.litellm/env`, `~/.omnigent/env`), so a machine that never enrolled can
+keep hand-editing `~/.omnigent/env` as before. (`NEARAI_API_KEY` and
+`OPENAI_API_KEY` are the same Near AI Cloud key.)
 
 Clients authenticate with `~/.litellm/vkey.txt`, the virtual key already in
 use, or with the master key from `master_key.txt`.
@@ -314,14 +327,15 @@ use, or with the master key from `master_key.txt`.
 Check it:
 
 ```bash
-systemctl --user status litellm-gateway.service
+systemctl status litellm-gateway.service
+sudo journalctl -u litellm-gateway.service -n 30
 curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
   http://127.0.0.1:4000/v1/models | head -20
 ```
 
-Disable: set `litellm = false`, apply (the config and unit become ignored and
-are removed), then
-`systemctl --user disable --now litellm-gateway.service`, `rm -rf ~/.litellm`
+Disable: set `litellm = false`, apply (the config and unit asset become
+ignored), then `sudo systemctl disable --now litellm-gateway.service`,
+`sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
 and, if the spend logs are disposable, `docker rm -f litellm-db`.
 
 ## What's included
@@ -632,7 +646,7 @@ dotfiles/
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
-│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + unit (data litellm)
+│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
@@ -645,8 +659,10 @@ dotfiles/
 │   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
-│   ├── systemd/user/                # ~/.config/systemd/user/ (litellm unit)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
+├── private_dot_local/
+│   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
+│                                    # assets installed into /etc by hooks)
 ├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)

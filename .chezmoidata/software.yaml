@@ -150,6 +150,10 @@ mise:
     kube-score: "1.20.0"
     trivy: "0.76.2"
     sloth: "0.12.0"
+    # bws: Bitwarden Secrets Manager CLI. The gateway unit calls it at start
+    # to fetch provider keys (and the agent gateway will do the same), using
+    # the machine token the keeper hands the service as a credential.
+    "aqua:bitwarden/sdk-sm": "1.0.0"
 
 packages:
   # apt-get list (Ubuntu, Debian and derivatives)
@@ -277,6 +281,18 @@ services:
       container: litellm-db
       image: postgres:16-alpine
       port: 5433
+
+    # Upstream provider keys live in Bitwarden Secrets Manager, referenced by
+    # UUID (bws secret get takes an id: SM allows duplicate names, so names
+    # are not identifiers). up.sh fetches them once at unit start with the
+    # keeper's token and exports them to the proxy; nothing is written to
+    # disk. master_key.txt is deliberately NOT here: it is machine-local,
+    # generated once by the hook (rotating it centrally would break saved
+    # client keys).
+    secrets:
+      near: "ebf46612-fef6-4ae5-a84c-138e7371f6b8"       # NEARAI_API_KEY
+      deepinfra: "97d4d359-26ec-4196-8c53-42d248ee131a"  # DEEPINFRA_API_KEY
+      openrouter: "93c4684d-9de6-4c6c-8b65-5c7b0fce3f17" # OPENROUTER_API_KEY
 
   warp_proxy:
     # Cloudflare WARP client in proxy mode. Use per request when a site blocks

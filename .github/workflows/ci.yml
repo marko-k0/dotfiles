@@ -211,11 +211,42 @@ jobs:
             grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
               echo "ERROR: litellm hook is missing: ${pair}" >&2; exit 1; }
           done
-          # The apply output must keep telling the user where the keys go.
-          for pair in 'NEARAI_API_KEY' 'DEEPINFRA_API_KEY' 'OPENROUTER_API_KEY' \
-                      'litellm/env' 'chezmoi never manages it'; do
+          # The apply output must keep telling the user how to enroll, and that
+          # the gateway waits for the keeper instead of starting keyless.
+          for pair in 'bws = true' 'chezmoi apply' 'bws-key.service' \
+                      'systemd-tty-ask-password-agent'; do
             grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
-              echo "ERROR: litellm hook lost its key-location hint: ${pair}" >&2
+              echo "ERROR: litellm hook lost its enrollment hint: ${pair}" >&2
+              exit 1; }
+          done
+          # Dependencies do not cross systemd managers: a user unit could not
+          # gate on the keeper, so the hook must never go back to --user.
+          if grep -q 'systemctl --user' /tmp/litellm-run_after_60_litellm.sh; then
+            echo "ERROR: litellm hook uses a user unit again" >&2; exit 1
+          fi
+
+          # Provider keys are fetched at start through the keeper's token, so
+          # up.sh must use the credential and one bws call, never a literal.
+          for pair in 'CREDENTIALS_DIRECTORY' 'bws secret list' \
+                      'BWS_ACCESS_TOKEN'; do
+            grep -qF "$pair" /tmp/litellm-up.sh || {
+              echo "ERROR: litellm up.sh lost the keeper token path: ${pair}" >&2
+              exit 1; }
+          done
+          if grep -qE '=\s*"?sk-[A-Za-z0-9]' /tmp/litellm-up.sh; then
+            echo "ERROR: a literal credential leaked into litellm up.sh" >&2
+            exit 1
+          fi
+          # The three UUIDs in software.yaml are well-formed and all three are
+          # consumed by up.sh (ids are the only stable handle: SM allows
+          # duplicate secret names).
+          uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          for field in near deepinfra openrouter; do
+            uuid="$(mise x yq@4.54.3 -- yq ".services.litellm.secrets.${field}" .chezmoidata/software.yaml)"
+            grep -qE "$uuid_re" <<< "$uuid" || {
+              echo "ERROR: secrets.${field} is not a UUID: ${uuid}" >&2; exit 1; }
+            grep -qF "$uuid" /tmp/litellm-up.sh || {
+              echo "ERROR: litellm up.sh does not fetch secrets.${field}" >&2
               exit 1; }
           done
 
@@ -262,10 +293,31 @@ jobs:
             echo "ERROR: a literal key is in the litellm config" >&2; exit 1
           fi
 
-          # The unit must point at the rendered up.sh, never at a caller's path.
-          grep -qx 'ExecStart=%h/.litellm/up.sh' \
-            private_dot_config/systemd/user/litellm-gateway.service || {
-            echo "ERROR: litellm unit does not run ~/.litellm/up.sh" >&2; exit 1; }
+          # The unit: a system unit gated on the keeper, running up.sh through
+          # the credential, installed into /etc by the hook (chezmoi cannot
+          # write /etc). %h would be root's home here, hence the absolute path.
+          render private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
+            /tmp/litellm-unit.service
+          must_have() { grep -Eq -- "$2" "$1" || {
+            echo "ERROR: $3" >&2; exit 1; }; }
+          u=/tmp/litellm-unit.service
+          must_have "$u" '^Requires=bws-key\.service$' \
+            'gateway must require the keeper (queueing gate)'
+          must_have "$u" '^After=.*bws-key\.service' \
+            'gateway must start after the keeper'
+          must_have "$u" '^LoadCredential=bws-token:/run/bws-key/access-token$' \
+            'gateway must read the keeper token as a credential'
+          must_have "$u" '^User=' 'gateway must not run as root'
+          must_have "$u" '^WantedBy=multi-user\.target$' \
+            'gateway must have a boot-start link'
+          must_have "$u" 'exec .*/\.litellm/up\.sh' \
+            'gateway must run the rendered up.sh'
+          must_have /tmp/litellm-run_after_60_litellm.sh \
+            'etc/systemd/system/litellm-gateway\.service' \
+            'hook must install the unit into the system manager'
+          must_have /tmp/litellm-run_after_60_litellm.sh \
+            'restart --no-block' \
+            'hook must not block chezmoi apply while the keeper waits'
 
           # Gating: ignored without the data key, managed with it. Render both
           # states here: this step runs before the shared ignore render, so it
@@ -281,7 +333,7 @@ jobs:
             echo "ERROR: ~/.litellm should NOT be ignored when litellm = true" >&2
             exit 1
           fi
-          if ! grep -qx '\.config/systemd/user/litellm-gateway.service' \
+          if ! grep -qx '\.local/share/dotfiles/litellm-gateway.service' \
               /tmp/ignore-litellm-off; then
             echo "ERROR: the unit should be ignored without litellm = true" >&2
             exit 1

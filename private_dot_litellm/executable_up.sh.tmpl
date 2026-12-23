@@ -12,8 +12,10 @@
 # already-running proxy is left untouched.
 #
 # Secrets never come from this file:
-#   - upstream keys: the first readable env file of ~/.litellm/env (dotenv,
-#     machine-local) and ~/.omnigent/env (kept for the agent host's install)
+#   - upstream keys: Bitwarden Secrets Manager, using the machine token the
+#     systemd unit receives from the keeper (bws-key.service) via
+#     $CREDENTIALS_DIRECTORY, or BWS_ACCESS_TOKEN when up.sh is run by hand.
+#     ~/.omnigent/env stays readable as the fallback for unenrolled machines.
 #   - master key: $LITELLM_MASTER_KEY, else ~/.litellm/master_key.txt, which
 #     the chezmoi hook generates once per machine
 set -euo pipefail
@@ -30,6 +32,13 @@ LL_PATTERN="litellm --config ${LL_CONFIG}"
 
 log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 warn() { printf 'WARN: %s\n' "$*" >&2; }
+
+# system units start with a minimal PATH: mise shims (bws) and the venv are
+# not on it. Extend it before resolving either binary.
+if [ -d "$HOME/.local/share/mise/shims" ]; then
+    PATH="$HOME/.local/share/mise/shims:$PATH"
+    export PATH
+fi
 
 if [ ! -r "$LL_CONFIG" ]; then
     echo "ERROR: no litellm config at ${LL_CONFIG}" >&2
@@ -65,6 +74,66 @@ read_key() {
     local file="$1" key="$2"
     [ -r "$file" ] || return 0
     grep -oE "^[[:space:]]*${key}=.*" "$file" | head -1 | cut -d= -f2- | tr -d '"' || true
+}
+
+# Upstream provider keys. Preferred source: Bitwarden Secrets Manager, reached
+# with the machine token the keeper hands this unit (root-owned at rest, a
+# read-only copy in $CREDENTIALS_DIRECTORY here, never on a command line).
+# Second source: an env file, for machines with no keeper enrollment.
+SM_UUIDS=({{ .services.litellm.secrets.near }}
+          {{ .services.litellm.secrets.deepinfra }}
+          {{ .services.litellm.secrets.openrouter }})
+SM_VARS=(NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY)
+
+PY_BIN="${LL_DIR}/.venv/bin/python"
+[ -x "$PY_BIN" ] || PY_BIN="$(command -v python3 || true)"
+
+BWS_TOKEN="${BWS_ACCESS_TOKEN:-}"
+CRED_DIR="${CREDENTIALS_DIRECTORY:-/nonexistent}"
+if [ -z "$BWS_TOKEN" ] && [ -r "${CRED_DIR}/bws-token" ]; then
+    BWS_TOKEN="$(tr -d '[:space:]' < "${CRED_DIR}/bws-token")"
+fi
+# Under systemd the unit always supplies this credential (LoadCredential=
+# already fails the unit when the keeper's file is absent), so an empty value
+# here means a degenerate token file: never fall through to the env-file
+# fallback and start a proxy that cannot reach any upstream.
+if [ -n "${CREDENTIALS_DIRECTORY:-}" ] && [ -z "$BWS_TOKEN" ]; then
+    echo "ERROR: ${CRED_DIR}/bws-token is empty (keeper not armed?)" >&2
+    exit 1
+fi
+
+# One bws call per run: each invocation opens a session and the service
+# rate-limits many sessions from one address. Index the result by id, because
+# SM allows duplicate secret names and the id in software.yaml is the only
+# stable handle. Values never go to a file, argv or the log.
+sm_keys() {
+    local json i val
+    [ -n "$BWS_TOKEN" ] || return 1
+    if ! command -v bws >/dev/null 2>&1; then
+        warn "bws not on PATH (mise shims missing?)"
+        return 1
+    fi
+    if [ -z "$PY_BIN" ]; then
+        warn "no python3 to parse the Bitwarden response"
+        return 1
+    fi
+    if ! json="$(BWS_ACCESS_TOKEN="$BWS_TOKEN" \
+            bws secret list --output json 2>/dev/null)"; then
+        warn "bws secret list failed: token rejected, or the service is unreachable"
+        return 1
+    fi
+    for i in 0 1 2; do
+        val="$(printf '%s' "$json" | "$PY_BIN" -c 'import json, sys
+sid = sys.argv[1]
+print(next((s.get("value", "") for s in json.load(sys.stdin)
+            if s.get("id") == sid), ""))' \
+            "${SM_UUIDS[$i]}")" || return 1
+        if [ -z "$val" ]; then
+            warn "no Bitwarden secret with id ${SM_UUIDS[$i]} (${SM_VARS[$i]})"
+        fi
+        printf -v "${SM_VARS[$i]}" '%s' "$val"
+        export "${SM_VARS[$i]}"
+    done
 }
 
 ENV_FILE=""
@@ -150,18 +219,25 @@ fi
 
 if [ "$need_start" -eq 1 ]; then
     log "litellm: starting"
-    if [ -z "$ENV_FILE" ]; then
-        warn "no env file: upstream API keys will be empty"
-    else
-        log "litellm: reading upstream keys from ${ENV_FILE}"
-    fi
     NEARAI_API_KEY=""
     DEEPINFRA_API_KEY=""
     OPENROUTER_API_KEY=""
-    if [ -n "$ENV_FILE" ]; then
+    if [ -n "$BWS_TOKEN" ]; then
+        # A token means this machine is keeper-enrolled: never fall back to a
+        # stale env file behind its back. Fail so systemd retries, and so the
+        # failure is visible instead of a proxy serving on expired keys.
+        if ! sm_keys; then
+            echo "ERROR: could not fetch upstream keys from Bitwarden SM" >&2
+            exit 1
+        fi
+        log "litellm: upstream keys from Bitwarden Secrets Manager (keeper token)"
+    elif [ -n "$ENV_FILE" ]; then
+        log "litellm: reading upstream keys from ${ENV_FILE}"
         NEARAI_API_KEY="$(read_key "$ENV_FILE" NEARAI_API_KEY)"
         DEEPINFRA_API_KEY="$(read_key "$ENV_FILE" DEEPINFRA_API_KEY)"
         OPENROUTER_API_KEY="$(read_key "$ENV_FILE" OPENROUTER_API_KEY)"
+    else
+        warn "no keeper token and no env file: upstream API keys will be empty"
     fi
     export NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY
     export LITELLM_MASTER_KEY="$MASTER_KEY"
