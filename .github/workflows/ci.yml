@@ -215,7 +215,7 @@ jobs:
             group=${pair%%|*}
             want=${pair#*|}
             grep -A2 -F "model_name: \"${group}\"" /tmp/litellm-config.yaml \
-              | grep -qF "model: ${want}" || {
+              | grep -F "model: ${want}" > /dev/null || {
               echo "ERROR: ${group} does not target ${want}" >&2; exit 1; }
           done
 
@@ -265,11 +265,11 @@ jobs:
           # duplicate secret names).
           uuid_re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
           for field in near deepinfra openrouter; do
-            uuid="$(mise x yq@4.54.3 -- yq ".services.litellm.secrets.${field}" .chezmoidata/software.yaml)"
+            uuid="$(mise x yq@4.54.3 -- yq ".services.litellm.keys.${field}" .chezmoidata/software.yaml)"
             grep -qE "$uuid_re" <<< "$uuid" || {
-              echo "ERROR: secrets.${field} is not a UUID: ${uuid}" >&2; exit 1; }
+              echo "ERROR: keys.${field} is not a UUID: ${uuid}" >&2; exit 1; }
             grep -qF "$uuid" /tmp/litellm-up.sh || {
-              echo "ERROR: litellm up.sh does not fetch secrets.${field}" >&2
+              echo "ERROR: litellm up.sh does not fetch keys.${field}" >&2
               exit 1; }
           done
 

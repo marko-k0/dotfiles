@@ -289,10 +289,10 @@ services:
     # disk. master_key.txt is deliberately NOT here: it is machine-local,
     # generated once by the hook (rotating it centrally would break saved
     # client keys).
-    secrets:
-      near: "ebf46612-fef6-4ae5-a84c-138e7371f6b8"       # NEARAI_API_KEY
-      deepinfra: "97d4d359-26ec-4196-8c53-42d248ee131a"  # DEEPINFRA_API_KEY
-      openrouter: "93c4684d-9de6-4c6c-8b65-5c7b0fce3f17" # OPENROUTER_API_KEY
+    keys:
+      near: "ebf46612-fef6-4ae5-a84c-138e7371f6b8"
+      deepinfra: "97d4d359-26ec-4196-8c53-42d248ee131a"
+      openrouter: "93c4684d-9de6-4c6c-8b65-5c7b0fce3f17"
 
   warp_proxy:
     # Cloudflare WARP client in proxy mode. Use per request when a site blocks

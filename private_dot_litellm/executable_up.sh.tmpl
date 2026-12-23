@@ -87,9 +87,9 @@ read_key() {
 # with the machine token the keeper hands this unit (root-owned at rest, a
 # read-only copy in $CREDENTIALS_DIRECTORY here, never on a command line).
 # Second source: an env file, for machines with no keeper enrollment.
-SM_UUIDS=({{ .services.litellm.secrets.near }}
-          {{ .services.litellm.secrets.deepinfra }}
-          {{ .services.litellm.secrets.openrouter }})
+SM_UUIDS=({{ .services.litellm.keys.near }}
+          {{ .services.litellm.keys.deepinfra }}
+          {{ .services.litellm.keys.openrouter }})
 SM_VARS=(NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY)
 
 PY_BIN="${LL_DIR}/.venv/bin/python"
