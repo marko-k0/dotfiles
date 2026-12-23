@@ -35,6 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
+| `run_after_60_litellm.sh.tmpl` | local model gateway venv + system unit, keeper-gated (data `litellm = true`) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -225,7 +226,8 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 
 Some things belong on exactly one machine. Same rule as everywhere else in this
 repo: the files live in the source tree, and chezmoi data decides whether they
-are used. The WARP proxy is the first of these (currently on `ovh0` only).
+are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
+only).
 
 ### WARP proxy
 
@@ -257,6 +259,110 @@ with `sudo pacman -Rns cloudflare-warp-bin`.
 
 Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
 and remove the package.
+
+### Local model gateway (litellm)
+
+litellm on `127.0.0.1:4000` (port from `services.litellm.port`) in front of Near
+AI Cloud, DeepInfra and OpenRouter, so harnesses talk to one address instead of
+a provider directly:
+
+| Client wire | Endpoint | Why it matters |
+|---|---|---|
+| OpenAI chat | `/v1/chat/completions` | works against Near as-is |
+| OpenAI responses | `/v1/responses` | bridged to chat; Near's own shim rejects tool calls |
+| Anthropic messages | `/v1/messages` | bridged to chat; Near rejects `temperature` on Claude |
+
+Model ids are the dashed group names (`Near/GLM-5.3-Flash`,
+`DeepInfra/DeepSeek-V4-Pro`, `OpenRouter/GPT-6-Luna`, ...); the older spaced
+names still resolve through `router_settings.model_group_alias`.
+
+Enable it on a machine, then apply:
+
+```toml
+[data]
+litellm = true
+
+# upstream keys: env var name -> Bitwarden SM secret id
+[data.litellm_keys]
+NEARAI_API_KEY = "<sm-id>"
+DEEPINFRA_API_KEY = "<sm-id>"
+OPENROUTER_API_KEY = "<sm-id>"
+```
+
+The ids are per-machine data, not repo content: a fork must not inherit ids
+it cannot read, so `software.yaml` carries none. Add or rename a provider by
+editing that map; `up.sh` pairs names and ids for you (sorted by name), and
+the apply warns when the map is missing while `bws = true`.
+
+The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
+builds `~/.litellm/.venv` from the pinned
+`litellm[proxy,extra-proxy]` version in `software.yaml`, generates
+`~/.litellm/master_key.txt` and `~/.litellm/db_password.txt` once (`0600`
+each), and reconciles `litellm-gateway.service`. Installing the system unit
+needs sudo (membership of the `sudo` group or a NOPASSWD rule); without it the
+hook prints one line and leaves the rest of the apply intact.
+
+The unit is a SYSTEM unit (runs as your login user, installed into
+`/etc/systemd/system` by the hook) and the proxy is its **tracked** process:
+`Type=simple`, `Restart=on-failure`, so a crash is restarted instead of
+silently taking the gateway down. `ExecStartPre=up.sh --prepare` does the
+one-off work on every start: starts PostgreSQL in the `litellm-db` container
+on `127.0.0.1:5433` (virtual keys, spend logs), fetches the upstream keys, and
+writes the proxy environment (`0600`, tmpfs) to the unit's
+`RuntimeDirectory`; systemd then execs the proxy with exactly that
+environment.
+
+With the keeper enabled (`bws = true`) the unit also carries
+`Requires=bws-key.service` + `After=bws-key.service` and
+`LoadCredential=bws-token:/run/bws-key/access-token`, so its start job
+**queues** until the keeper is armed and the gateway starts by itself the
+moment the token is entered. `up.sh` then makes one `bws secret list` call and
+indexes the result by the ids from chezmoi data `litellm_keys` (SM allows
+duplicate names). Without `bws = true` the keeper lines are not rendered at
+all and the keys come from an env file, so `litellm = true` alone still works
+on a machine that never enrolled.
+
+The PostgreSQL password is generated per machine and never a fixed literal:
+`DATABASE_URL` and the container both use `db_password.txt`, so another local
+account cannot connect to the published loopback port with a known password.
+
+Enroll a machine (the keeper steps themselves are under *Attended secret
+keeper* above):
+
+```bash
+# in ~/.config/chezmoi/chezmoi.toml:
+#   [data]
+#   litellm = true
+#   bws = true
+#
+#   [data.litellm_keys]
+#   NEARAI_API_KEY = "<sm-id>"   # and the other two providers
+chezmoi apply                                # config + unit install/enable
+sudo systemd-tty-ask-password-agent --query  # arm the keeper; gateway starts
+```
+
+Without a keeper token `up.sh` still accepts an env file (`$LITELLM_ENV_FILE`,
+`~/.litellm/env`, `~/.omnigent/env`), so a machine that never enrolled can
+keep hand-editing `~/.omnigent/env` as before. (`NEARAI_API_KEY` and
+`OPENAI_API_KEY` are the same Near AI Cloud key.)
+
+Clients authenticate with `~/.litellm/vkey.txt`, the virtual key already in
+use, or with the master key from `master_key.txt`.
+
+Check it:
+
+```bash
+systemctl status litellm-gateway.service
+sudo journalctl -u litellm-gateway.service -n 30
+curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
+  http://127.0.0.1:4000/v1/models | head -20
+```
+
+Disable: set `litellm = false`, apply (the config and unit asset become
+ignored), then `sudo systemctl disable --now litellm-gateway.service`,
+`sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
+(which also discards `db_password.txt`, so recreate the container if you keep
+it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
 
 ## What's included
 
@@ -566,6 +672,7 @@ dotfiles/
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
+│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
@@ -579,9 +686,14 @@ dotfiles/
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
+├── private_dot_local/
+│   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
+│                                    # assets installed into /etc by hooks)
+├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
-└── .chezmoiignore                   # Exclusions (templated: .vimrc only on Raspbian)
+└── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,
+                                     # gated services without their data key)
 ```
 
 ### Chezmoi naming conventions
@@ -694,6 +806,10 @@ hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
 silently.
 
 ### Bitwarden SM machine token keeper (`bws-key.service`)
+
+The keeper and the services that depend on it install **system** units, so the
+hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
+the hook prints one actionable line and the rest of the apply still lands.
 
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine
