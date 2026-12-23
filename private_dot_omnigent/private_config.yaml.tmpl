@@ -7,9 +7,11 @@
 # into this file when `host:` is absent, so host_id/host_name come from data:
 # a managed file must never need to be written by the app.
 #
-# The litellm virtual key is read from $LITELLM_API_KEY (put it in
-# ~/.config/fish/secrets.fish, which chezmoi ignores) instead of being a literal
-# in a repo-managed file.
+# The gateway key is read from $LITELLM_API_KEY instead of being a literal in a
+# repo-managed file: it is the machine's litellm master key
+# (~/.litellm/master_key.txt), or a virtual key once the gateway has a
+# database. Set it in ~/.config/fish/secrets.fish, which chezmoi ignores, e.g.
+#   set -gx LITELLM_API_KEY (cat ~/.litellm/master_key.txt)
 
 acp:
   agents:
