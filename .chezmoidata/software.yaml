@@ -105,11 +105,6 @@ mise:
     kubectx: "0.11.0"   # kubens is declared separately below
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
-    # jcode: agent CLI, also the ACP harness omnigent drives (`jcode acp`).
-    # Release builds self-update unless told not to, so the pin only holds with
-    # `[features] check_updates = false` in ~/.jcode/config.toml; with it, a
-    # version change is this line plus `chezmoi apply`.
-    "github:1jehuang/jcode": "1.10.0"
     "aqua:tree-sitter/tree-sitter": "0.27.3"
     "aqua:cilium/cilium-cli": "0.20.3"
     # --- service/cluster ops tooling ---------------------------------------

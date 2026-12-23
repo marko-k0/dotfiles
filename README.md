@@ -447,22 +447,11 @@ What this does not do: it does not namespace the network (the agent has to reach
 the model gateway), so it is write and read containment, not egress control.
 It shares the host kernel, so it is not a boundary against a kernel exploit.
 
-jcode is pinned in `mise.tools` as `"github:1jehuang/jcode"`, next to the other
-release binaries, so a version change is one line in `software.yaml` plus
-`chezmoi apply`. Release builds self-update unless told not to, so the pin only
-holds while `~/.jcode/config.toml` has:
-
-```toml
-[features]
-check_updates = false
-```
-
-`~/.jcode/config.toml` is yours, not chezmoi's: jcode rewrites it (model
-switches, provider settings), so the pin documents the setting instead of
-managing the file. Without it, `jcode update` replaces the pinned binary and
-`./lock.sh --check` reports the lock as stale on the next apply. The wrapper
-passes `--no-update` regardless and resolves the install path, so it works with
-either layout.
+jcode is deliberately not in `mise.tools`: release builds self-update (`jcode
+update`, auto-update on by default), which a pinned lock would fight, and the
+install path is a symlink into `~/.jcode/builds/current` that the wrapper
+resolves at runtime. To pin it anyway, add `"github:1jehuang/jcode"` to
+`mise.tools` and set `[features] check_updates = false` in `~/.jcode/config.toml`.
 
 ### Neovim plugins
 
