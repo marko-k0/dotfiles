@@ -13,15 +13,6 @@
 # database. Set it in ~/.config/fish/secrets.fish, which chezmoi ignores, e.g.
 #   set -gx LITELLM_API_KEY (cat ~/.litellm/master_key.txt)
 
-acp:
-  agents:
-  - command: jcode acp --provider-profile litellm
-    env_passthrough:
-    - DEEPINFRA_API_KEY
-    - NEARAI_API_KEY
-    - OPENAI_API_KEY
-    name: Jcode (litellm)
-
 cors:
   allow_credentials: true
   allow_headers:
@@ -41,7 +32,6 @@ cors:
 {{- if not (hasKey . "omnigent_origins") }}{{ fail "omnigent: set [data] omnigent_origins (list of URLs) in ~/.config/chezmoi/chezmoi.toml" }}{{ end }}
 
 host:
-  headless: true
   host_id: {{ printf "%q" .omnigent_host_id }}
   name: {{ printf "%q" .omnigent_host_name }}
 

@@ -344,12 +344,6 @@ services:
       jcode:
         provider: litellm
         default_model: Near/GLM-5.3-Flash
-      "acp:jcode":
-        provider: litellm
-        default_model: Near/GLM-5.3-Flash
-      "acp:jcode-litellm":
-        provider: litellm
-        default_model: Near/GLM-5.3-Flash
       pi-native:
         provider: litellm
         default_model: Near/GLM-5.3-Flash
