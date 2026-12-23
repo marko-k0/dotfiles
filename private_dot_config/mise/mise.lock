@@ -49,6 +49,46 @@ checksum_source = "mise-versions"
 url = "https://github.com/ahmetb/kubectl-tree/releases/download/v0.6.0/kubectl-tree_v0.6.0_windows_amd64.tar.gz"
 url_api = "https://api.github.com/repos/ahmetb/kubectl-tree/releases/assets/380728246"
 
+[[tools."aqua:bitwarden/sdk-sm"]]
+version = "1.0.0"
+backend = "aqua:bitwarden/sdk-sm"
+specifiers = ["1.0.0"]
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-arm64"]
+checksum = "sha256:20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116607"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-arm64-musl"]
+checksum = "sha256:20a3dcb9e3ce7716a1dc3c0e1c76cea9d5e2bf75094cbb5aad54ced4304929cb"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116607"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-x64"]
+checksum = "sha256:9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116605"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.linux-x64-musl"]
+checksum = "sha256:9077fb7b336a62abc8194728fea8753afad8b0baa3a18723fc05fc02fdb53568"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-unknown-linux-gnu-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116605"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.macos-arm64"]
+checksum = "sha256:5dd716878e5627220aa254cbe4e41e978f226f72d9117fc195046709db363e20"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-aarch64-apple-darwin-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116595"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.macos-x64"]
+checksum = "sha256:7e06cbc0f3543dd68585a22bf1ce09eca1d413322aa22554a713cf97de60495a"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-apple-darwin-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116591"
+
+[tools."aqua:bitwarden/sdk-sm"."platforms.windows-x64"]
+checksum = "sha256:69b8d0fb2facc8cec4dd2b8157a3496ecaaa376ee1b0fd822012192ce7437505"
+url = "https://github.com/bitwarden/sdk-sm/releases/download/bws-v1.0.0/bws-x86_64-pc-windows-msvc-1.0.0.zip"
+url_api = "https://api.github.com/repos/bitwarden/sdk-sm/releases/assets/195116600"
+
 [[tools."aqua:cilium/cilium-cli"]]
 version = "0.20.3"
 backend = "aqua:cilium/cilium-cli"
@@ -275,6 +315,53 @@ checksum = "sha256:4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d89
 checksum_source = "mise-versions"
 url = "https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip"
 url_api = "https://api.github.com/repos/neovim/neovim/releases/assets/625399221"
+
+[[tools."aqua:tree-sitter/tree-sitter"]]
+version = "0.27.3"
+backend = "aqua:tree-sitter/tree-sitter"
+specifiers = ["0.27.3"]
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.linux-arm64"]
+checksum = "sha256:e6f441fac912f570d5acb20102207d72ed7dd45ce4f14db6396e1a72efbbb1e5"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-arm64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102333"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.linux-arm64-musl"]
+checksum = "sha256:e6f441fac912f570d5acb20102207d72ed7dd45ce4f14db6396e1a72efbbb1e5"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-arm64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102333"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.linux-x64"]
+checksum = "sha256:7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102331"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.linux-x64-musl"]
+checksum = "sha256:7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102331"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.macos-arm64"]
+checksum = "sha256:81bf1414c73c7256cf30bf4c82a9f962b1aee49fa610ff540c5459d02fffba28"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-macos-arm64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102372"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.macos-x64"]
+checksum = "sha256:453ba0fee336703215130066b346b12912b15146bedb9fe16d72dbc02b2bdc10"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-macos-x64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102377"
+provenance = "github-attestations"
+
+[tools."aqua:tree-sitter/tree-sitter"."platforms.windows-x64"]
+checksum = "sha256:a4f2bfb505eb1eb0bbf77fcc18201208f29eda3302c33d0177e19e990e2efbf6"
+url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-windows-x64.gz"
+url_api = "https://api.github.com/repos/tree-sitter/tree-sitter/releases/assets/877102382"
+provenance = "github-attestations"
 
 [[tools.cosign]]
 version = "3.1.6"

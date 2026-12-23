@@ -1,0 +1,336 @@
+# Managed by chezmoi. Change it here, not in ~/.litellm/config.yaml: this file
+# is rendered only on machines that opted in with chezmoi data `litellm = true`.
+#
+# Local gateway for every harness: one endpoint that speaks OpenAI
+# (/v1/chat/completions, /v1/responses) and Anthropic (/v1/messages), fanning
+# out to Near AI Cloud, DeepInfra and OpenRouter. Model names are prefixed with
+# the upstream so pickers show provenance, and `model_group_alias` keeps the
+# older spaced names working.
+#
+# Credentials are environment references (`os.environ/VAR`), never literals.
+# `up.sh --prepare` resolves NEARAI_API_KEY, DEEPINFRA_API_KEY and
+# OPENROUTER_API_KEY from Bitwarden Secrets Manager (ids from chezmoi data
+# `litellm_keys`) on every start, using the machine token the
+# keeper hands the unit, and writes them to the unit's 0600 tmpfs env file;
+# systemd execs the proxy with it. No keeper enrollment: an env file instead.
+
+# LiteLLM proxy config: Near AI Cloud + DeepInfra, curated for Omnigent/Pi.
+# Model names are prefixed with the provider so the picker shows provenance.
+model_list:
+  # ---------------- Near AI Cloud (private/confidential) ----------------
+  - model_name: "Near/GLM-5.3-Flash"
+    litellm_params:
+      model: openai/z-ai/glm-5.3-flash
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000008
+      output_cost_per_token: 0.00000050
+      cache_read_input_token_cost: 0.000000012
+
+  - model_name: "Near/DeepSeek-V4.1-Flash"
+    litellm_params:
+      model: openai/deepseek/deepseek-v4.1-flash
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000030
+      output_cost_per_token: 0.00000120
+
+  - model_name: "Near/Qwen3.6-35B-A3B"
+    litellm_params:
+      model: openai/Qwen/Qwen3.6-35B-A3B-FP8
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000017
+      output_cost_per_token: 0.00000110
+
+  # Near publishes this model as `openai/gpt-5.6-luna`: that `openai/` is part of
+  # the upstream id, not a litellm provider. litellm removes one prefix per hop,
+  # so a chat request needs `openai/` (provider) + `openai/gpt-5.6-luna` (id). The
+  # responses bridge removes one more, hence the extra prefix on the Codex group.
+  - model_name: "Near/GPT-5.6-Luna"
+    litellm_params:
+      model: openai/openai/gpt-5.6-luna
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000020
+      output_cost_per_token: 0.00000120
+
+  - model_name: "Near/GPT-6-Luna"
+    litellm_params:
+      model: openai/openai/gpt-6-luna
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000010
+      output_cost_per_token: 0.00000050
+
+  - model_name: "Near/Claude-Sonnet-5"
+    litellm_params:
+      model: openai/anthropic/claude-sonnet-5
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.000002
+      output_cost_per_token: 0.00001
+
+  - model_name: "Near/Claude-Opus-5"
+    litellm_params:
+      model: openai/anthropic/claude-opus-5
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.000005
+      output_cost_per_token: 0.000025
+
+  - model_name: "Near/Grok-4.7"
+    litellm_params:
+      model: openai/x-ai/grok-4.7
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.000002
+      output_cost_per_token: 0.000006
+
+  - model_name: "Near/Kimi-K2.6"
+    litellm_params:
+      model: openai/moonshotai/kimi-k2.6
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000081
+      output_cost_per_token: 0.00000385
+
+  # ---------------- DeepInfra (cheap, high-throughput) ----------------
+  - model_name: "DeepInfra/DeepSeek-V4.1-Flash"
+    litellm_params:
+      model: openai/deepseek-ai/DeepSeek-V4.1-Flash
+      api_base: https://api.deepinfra.com/v1/openai
+      api_key: os.environ/DEEPINFRA_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000020
+      output_cost_per_token: 0.00000060
+
+  - model_name: "DeepInfra/DeepSeek-V4-Pro"
+    litellm_params:
+      model: openai/deepseek-ai/DeepSeek-V4-Pro
+      api_base: https://api.deepinfra.com/v1/openai
+      api_key: os.environ/DEEPINFRA_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.0000013
+      output_cost_per_token: 0.0000026
+
+  # Three prefixes on purpose: see the note on Near/GPT-5.6-Luna. Codex speaks
+  # /v1/responses, which is bridged to chat and strips an extra `openai/`; with
+  # two it sends `gpt-5.6-luna` and Near answers 400 model not found.
+  - model_name: "Codex/GPT-5.6-Luna"
+    litellm_params:
+      model: openai/openai/openai/gpt-5.6-luna
+      api_base: https://cloud-api.near.ai/v1
+      api_key: os.environ/NEARAI_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000020
+      output_cost_per_token: 0.00000120
+
+  - model_name: "DeepInfra/GLM-5.3-Flash"
+    litellm_params:
+      model: openai/zai-org/GLM-5.3-Flash
+      api_base: https://api.deepinfra.com/v1/openai
+      api_key: os.environ/DEEPINFRA_API_KEY
+      use_chat_completions_api: true
+    model_info:
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.00000050
+
+  # ---------------- OpenRouter (wide catalog; fp8/bf16 pinned) ----------------
+  # ZDR is ENABLED at the account level, so non-compliant endpoints are already
+  # excluded (for GLM 5.3 Flash that removes StreamLake, GMICloud, AtlasCloud).
+  # Every group below sends provider.quantizations=["fp8","bf16"] through
+  # extra_body, so OpenRouter never routes to the cheap-but-degraded fp4/int4
+  # endpoints. Headline models also pin a ZDR-compliant order list instead of
+  # relying on price-based load balancing.
+  - model_name: "OpenRouter/DeepSeek-V4.1-Flash"
+    litellm_params:
+      # 1017 snapshot: newer (Oct 17), strictly cheaper than the older slug
+      # ($0.078/$0.235 DeepInfra fp8 vs $0.112/$0.336), leaner output.
+      model: openai/deepseek/deepseek-v4.1-flash-1017
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          order: ["DeepInfra", "InferenceNet"]
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.0000000784
+      output_cost_per_token: 0.0000002352
+      cache_read_input_token_cost: 0.000000002352
+
+  - model_name: "OpenRouter/DeepSeek-V4-Flash"
+    litellm_params:
+      model: openai/deepseek/deepseek-v4-flash
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000008
+      output_cost_per_token: 0.00000017
+
+  - model_name: "OpenRouter/DeepSeek-V4-Pro"
+    litellm_params:
+      model: openai/deepseek/deepseek-v4-pro
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000104
+      output_cost_per_token: 0.00000208
+
+  - model_name: "OpenRouter/GLM-5.3-Flash"
+    litellm_params:
+      model: openai/z-ai/glm-5.3-flash
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          order: ["Near AI", "Inceptron", "Mistral", "Parasail"]
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000008
+      output_cost_per_token: 0.00000050
+      cache_read_input_token_cost: 0.000000041
+
+  - model_name: "OpenRouter/GLM-5.3"
+    litellm_params:
+      model: openai/z-ai/glm-5.3
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000060
+      output_cost_per_token: 0.00000250
+
+  - model_name: "OpenRouter/Qwen3.8-Flash"
+    litellm_params:
+      model: openai/qwen/qwen3.8-flash
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.00000047
+
+  - model_name: "OpenRouter/Kimi-K2.6"
+    litellm_params:
+      model: openai/moonshotai/kimi-k2.6
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000060
+      output_cost_per_token: 0.00000250
+
+  - model_name: "OpenRouter/GPT-OSS-120B"
+    litellm_params:
+      model: openai/openai/gpt-oss-120b
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          quantizations: ["fp8", "bf16"]
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.000000037
+      output_cost_per_token: 0.00000017
+
+  # Proprietary model: endpoints have no quantization label, so no fp8 filter.
+  # ZDR already excludes the non-compliant ones; verified cost is $0.10/$0.50.
+  - model_name: "OpenRouter/GPT-6-Luna"
+    litellm_params:
+      model: openai/openai/gpt-6-luna
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.00000010
+      output_cost_per_token: 0.00000050
+
+# Old space-style display names still cached in pi sessions launched before
+# the dash-rename (2026-10-07 11:48). Alias them onto the dashed groups so
+# stale sessions keep working.
+router_settings:
+  model_group_alias:
+    "Near/GLM 5.3 Flash": "Near/GLM-5.3-Flash"
+    "Near/DeepSeek V4.1 Flash": "Near/DeepSeek-V4.1-Flash"
+    "Near/Qwen3.6 35B A3B": "Near/Qwen3.6-35B-A3B"
+    "Near/GPT 5.6 Luna": "Near/GPT-5.6-Luna"
+    "Near/Claude Sonnet 5": "Near/Claude-Sonnet-5"
+    "Near/Claude Opus 5": "Near/Claude-Opus-5"
+    "Near/Grok 4.7": "Near/Grok-4.7"
+    "Near/Kimi K2.6": "Near/Kimi-K2.6"
+    "DeepInfra/DeepSeek V4.1 Flash": "DeepInfra/DeepSeek-V4.1-Flash"
+    "DeepInfra/DeepSeek V4 Pro": "DeepInfra/DeepSeek-V4-Pro"
+    "DeepInfra/GLM 5.3 Flash": "DeepInfra/GLM-5.3-Flash"
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 600
+
+general_settings:
+  # Local-only key, read from the environment: up.sh exports it after reading
+  # ~/.litellm/master_key.txt, which the chezmoi hook generates once per
+  # machine. Nothing secret lives in this repo.
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # The proxy refuses short master keys unless this is set, and the key may
+  # legitimately be a short local one: the listener is 127.0.0.1 only, and the
+  # keys clients actually use are the virtual keys in Postgres.
+  dangerously_permit_weak_or_unset_master_key: true

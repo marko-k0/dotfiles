@@ -16,7 +16,22 @@ mise:
   # mise itself is pinned: the committed mise.lock is only reproducible if the
   # same mise version (and therefore the same bundled aqua-registry snapshot)
   # generates it. init.sh, the mise hook and CI all read this value.
+  #
+  # chezmoi is the one pin NOT here: it is a bootstrap input (CHEZMOI_VERSION in
+  # init.sh), because chezmoi has to exist before any data file can be read.
   mise_version: "2026.12.7"
+
+  # Bootstrap policy for the hook: where mise itself comes from, and how tolerant
+  # a flaky download should be. Not mise settings -- these are inputs to
+  # run_after_05_mise.sh, kept here so the hook carries no policy of its own.
+  installer_url: "https://mise.run"
+  install_retries: 3
+  retry_delay_seconds: 5
+
+  # mise exports GOBIN=<install>/bin for the core:go backend and puts that dir
+  # on PATH but never creates it (the toolchain unpacks into <install>/go/bin),
+  # so PATH scanners such as `kubectl plugin list` warn about an unreadable dir.
+  create_gobin_dir: true
 
   # Verification switches, explicit so a future mise default cannot weaken
   # them silently. mise implements these itself (no cosign binary needed).
@@ -90,6 +105,7 @@ mise:
     kubectx: "0.11.0"   # kubens is declared separately below
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
+    "aqua:tree-sitter/tree-sitter": "0.27.3"
     "aqua:cilium/cilium-cli": "0.20.3"
     # --- service/cluster ops tooling ---------------------------------------
     # Tier 0: used constantly when debugging Go services and their clusters.
@@ -134,6 +150,10 @@ mise:
     kube-score: "1.20.0"
     trivy: "0.76.2"
     sloth: "0.12.0"
+    # bws: Bitwarden Secrets Manager CLI. The gateway unit calls it at start
+    # to fetch provider keys (and the agent gateway will do the same), using
+    # the machine token the keeper hands the service as a credential.
+    "aqua:bitwarden/sdk-sm": "1.0.0"
 
 packages:
   # apt-get list (Ubuntu, Debian and derivatives)
@@ -145,6 +165,7 @@ packages:
     - powerline
     - direnv
     - kitty-terminfo
+    - build-essential
     # unprivileged-userns sandbox support: the bwrap binary plus the distro's
     # reference AppArmor profiles (bwrap-userns-restrict et al., disabled by
     # default in /usr/share/apparmor/extra-profiles). System integration
@@ -173,6 +194,16 @@ packages:
     - strace
     - iotop
     - sysstat          # sar, iostat, mpstat
+    - mosh             # mobile shell; needs UDP 60000-61000 to reach the host
+    - nodejs
+    - npm
+    - unzip
+    # tailscale comes from pkgs.tailscale.com, NOT the distro archives: this
+    # name resolves only after run_once_before_00-tailscale-repo.sh adds that
+    # repository (same pattern as Cloudflare WARP's apt repo, see services
+    # below). The hook skips in CI (DOTFILES_CI), so the CI containers install
+    # tailscale from a repo stage they create themselves in the test scripts.
+    - tailscale        # mesh VPN daemon (tailscaled); hook enables at boot
     - iproute2         # ip, ss
     - procps           # ps, vmstat, top
     - util-linux       # dmesg
@@ -206,6 +237,11 @@ packages:
     - strace
     - iotop
     - sysstat
+    - mosh
+    - tailscale        # official Arch repo since 2021 (no AUR needed)
+    - nodejs
+    - npm
+    - unzip
     - iproute2
     - procps-ng
     - util-linux
@@ -225,3 +261,45 @@ packages:
 # (docker-ce, containerd.io, buildx/compose plugins, a systemd service and the
 # docker group). Installing distro `docker.io` here would replace that setup,
 # and mise cannot manage a daemon.
+
+services:
+  # Machine-specific services. These are NOT installed everywhere: the
+  # corresponding hook is a no-op unless the machine opts in with `[data]`
+  # keys in ~/.config/chezmoi/chezmoi.toml (`warp_proxy = true`,
+  # `litellm = true`, `bws = true`, and the `litellm_keys` id map).
+  litellm:
+    # Local gateway in front of the model providers. Every harness points at
+    # http://127.0.0.1:<port> and speaks one of /v1/chat/completions,
+    # /v1/responses (bridged to chat) or /v1/messages, so a provider whose own
+    # wire is incomplete (Near's /responses and /messages shims) is never
+    # spoken to directly.
+    #
+    # Runs from a venv rather than `uv tool install`: the proxy needs a prisma
+    # client generated from litellm's own schema to back virtual keys with a
+    # database. Pinned because litellm ships often and does break; changing the
+    # version rebuilds the venv.
+    version: "1.104.0"
+    port: 4000
+    python: "3.12"
+
+    # Virtual keys, spend logs and request history live in PostgreSQL, in a
+    # container bound to loopback. Without it the proxy still serves, but
+    # vkey.txt stops working.
+    database:
+      container: litellm-db
+      image: postgres:16-alpine
+      port: 5433
+
+    # Upstream provider keys are not listed here: each machine supplies them
+    # as chezmoi data, `litellm_keys = { NAME = "<sm-id>" }` in
+    # ~/.config/chezmoi/chezmoi.toml, so secret ids never enter the repo (a
+    # fork must not inherit ids it cannot read). master_key.txt and
+    # db_password.txt are machine-local too, generated by the hook.
+
+  warp_proxy:
+    # Cloudflare WARP client in proxy mode. Use per request when a site blocks
+    # the direct datacenter IP: `curl -x http://127.0.0.1:<port> ...`.
+    # The hook adds Cloudflare's apt repository and the package (Ubuntu/Debian
+    # only). Account registration stays manual and per machine:
+    #   warp-cli --accept-tos registration new
+    port: 40000

@@ -1,0 +1,149 @@
+#!/bin/bash
+# Local litellm gateway: prepares the pinned runtime and reconciles the service.
+#
+# Deployed only on machines that opted in with chezmoi data `litellm = true`:
+# that is what makes ~/.litellm/config.yaml exist, and this script is a no-op
+# everywhere else. (.chezmoiignore cannot gate scripts: chezmoi executes
+# run_* scripts regardless of ignore rules, so the check is here.)
+#
+# Runs on every apply (run_after_), after the mise hook, so `uv` is available.
+set -euo pipefail
+log()  { echo "==> [litellm] $*"; }
+warn() { echo "WARNING: [litellm] $*" >&2; }
+
+LL_DIR="$HOME/.litellm"
+LL_VENV="$LL_DIR/.venv"
+if [ ! -f "$LL_DIR/config.yaml" ]; then
+    # echo, not log(): CI asserts this exact line from outside the script.
+    echo "==> [litellm] not enabled on this machine, skipping"
+    exit 0
+fi
+
+LITELLM_VERSION="{{ .services.litellm.version }}"
+LITELLM_PYTHON="{{ .services.litellm.python }}"
+
+# mise shims are not on PATH in non-interactive shells, and uv is mise-managed.
+if [ -d "$HOME/.local/share/mise/shims" ]; then
+    PATH="$HOME/.local/share/mise/shims:$PATH"
+    export PATH
+fi
+if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: [litellm] uv not found (run the mise hook first)" >&2
+    exit 1
+fi
+
+current_version() {
+    [ -x "$LL_VENV/bin/python" ] || return 1
+    "$LL_VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("litellm"))' 2>/dev/null
+}
+
+# The prisma client is generated state that lives inside the venv, so a failed
+# generate must not be forgotten: that is what the stamp records. Version match
+# alone is not enough (a half-built venv keeps reporting the right version).
+PRISMA_STAMP="$LL_DIR/.prisma-ok-${LITELLM_VERSION}"
+
+if [ "$(current_version || true)" = "$LITELLM_VERSION" ]; then
+    log "litellm ${LITELLM_VERSION} already installed"
+else
+    # A venv rather than `uv tool install`: the proxy needs the prisma client
+    # generated from litellm's own schema (virtual keys, spend logs), which
+    # means running prisma inside the same environment.
+    log "Creating ${LL_VENV} with litellm[proxy,extra-proxy]==${LITELLM_VERSION}"
+    # --clear: the venv already exists on a version bump, and uv refuses to
+    # reuse it without this. Wiping it is safe (it is generated state).
+    uv venv --clear --python "$LITELLM_PYTHON" "$LL_VENV"
+    uv pip install --python "$LL_VENV/bin/python" \
+        "litellm[proxy,extra-proxy]==${LITELLM_VERSION}"
+    rm -f "$PRISMA_STAMP"
+fi
+
+if [ ! -f "$PRISMA_STAMP" ]; then
+    # find, not a glob: assignments do not glob in bash (SC2125).
+    schema="$(find "$LL_VENV/lib" -maxdepth 5 \
+        -path '*/litellm/proxy/schema.prisma' -print -quit 2>/dev/null || true)"
+    if [ -z "$schema" ] || [ ! -f "$schema" ]; then
+        echo "ERROR: [litellm] prisma schema not found under ${LL_VENV}" >&2
+        exit 1
+    fi
+    log "Generating the prisma client (required by the proxy)"
+    if PATH="$LL_VENV/bin:$PATH" "$LL_VENV/bin/prisma" generate --schema="$schema"; then
+        # Written only on success, so the next apply retries a failed generate
+        # instead of trusting the installed version.
+        (umask 022 && : > "$PRISMA_STAMP")
+    else
+        rm -f "$PRISMA_STAMP"
+        echo "ERROR: [litellm] prisma generate failed; the next apply retries" >&2
+        exit 1
+    fi
+fi
+
+# Master key: generated once per machine, never committed. Every client that
+# uses it (or a virtual key minted with it) authenticates against /v1.
+if [ ! -s "$LL_DIR/master_key.txt" ]; then
+    log "Generating a local master key (${LL_DIR}/master_key.txt)"
+    # od/tr rather than openssl: no extra dependency on a minimal machine.
+    key="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+    (umask 077 && printf 'sk-%s\n' "$key" > "$LL_DIR/master_key.txt")
+fi
+
+# Upstream keys are not rendered at apply time: the unit fetches them from
+# Bitwarden Secrets Manager when it starts, using the machine token the keeper
+# hands it. The ids they map to are per-machine chezmoi data (`litellm_keys`),
+# not repo content. Three states matter, and the rendered unit only depends on
+# the keeper when `bws = true` was set for this machine.
+{{ if not (hasKey . "litellm_keys") }}
+warn "no [data] litellm_keys in chezmoi.toml: no provider key can be fetched"
+warn '  run: chezmoi data | grep litellm_keys   after adding the map'
+{{ end }}
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
+        && sudo systemctl cat bws-key.service >/dev/null 2>&1; then
+    if sudo systemctl is-active --quiet bws-key.service; then
+        log "keeper armed: provider keys are fetched from Bitwarden SM at start"
+    else
+        warn "bws-key.service is installed but not armed"
+        warn "  the gateway's start job queues until the keeper gets its token:"
+        warn "  sudo systemd-tty-ask-password-agent --query"
+    fi
+else
+    warn "no secret keeper on this machine: upstream keys come from an env file"
+    warn "  (~/.omnigent/env or LITELLM_ENV_FILE); to enroll this machine:"
+    warn "  1. set  [data] bws = true  in ~/.config/chezmoi/chezmoi.toml"
+    warn "  2. chezmoi apply"
+    warn "  3. sudo systemd-tty-ask-password-agent --query"
+fi
+
+# The unit is a SYSTEM unit: when the keeper is enabled it must be able to
+# Requires= it, and dependencies do not cross systemd managers. chezmoi cannot
+# write /etc, so the rendered copy ships as an asset and is installed here -
+# which needs sudo: membership of the sudo group or a NOPASSWD rule. Without
+# it the apply must not die mid-way on sudo's own error, so say so once and
+# leave everything else (config, venv, keys) applied.
+# `restart` (not `start`) matters: only a new start runs ExecStartPre again.
+UNIT_SRC="$HOME/.local/share/dotfiles/litellm-gateway.service"
+UNIT_DST=/etc/systemd/system/litellm-gateway.service
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    if [ ! -r "$UNIT_SRC" ]; then
+        warn "unit asset missing at ${UNIT_SRC} (chezmoi apply first)"
+    elif ! sudo install -m 0644 "$UNIT_SRC" "$UNIT_DST"; then
+        warn "cannot install ${UNIT_DST}: this hook needs sudo"
+        warn "  add the user to the sudo group (or grant NOPASSWD), then:"
+        warn "  chezmoi apply"
+        exit 0
+    else
+        sudo systemctl daemon-reload || warn "daemon-reload failed"
+        sudo systemctl enable litellm-gateway.service >/dev/null 2>&1 \
+            || warn "could not enable litellm-gateway.service"
+        # --no-block: while the keeper waits for its token this unit's start
+        # job queues, and `chezmoi apply` must not block on a human. A queued
+        # or failed start is visible in the journal, which is where it belongs.
+        if sudo systemctl restart --no-block litellm-gateway.service; then
+            log "systemd: litellm-gateway.service (re)start requested"
+            exit 0
+        fi
+        warn "systemctl restart failed; starting the gateway directly"
+    fi
+else
+    log "no systemd: starting the gateway directly"
+fi
+
+bash "$LL_DIR/up.sh"

@@ -11,8 +11,12 @@ bash init.sh
 ```
 
 That's the only entry point, for every supported distro (Ubuntu 24.04, Arch,
-Raspbian). `init.sh` installs curl (if missing) and chezmoi, points chezmoi at
-the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
+Raspbian). `init.sh` installs curl (if missing) and a **pinned** chezmoi
+(`CHEZMOI_VERSION` at the top of `init.sh`; the pin is the first release where
+post-quantum age keys are the default), points chezmoi at the checkout, and runs
+`chezmoi apply`. An older chezmoi is upgraded in place, so re-running `init.sh`
+(or `./update.sh`, which also checks the pin) is how an existing machine gets a
+newer one. Everything else happens inside chezmoi:
 
 - `run_once_before_*` scripts run **before** dotfiles are written (distro
   packages, Neovim migration cleanup)
@@ -30,6 +34,8 @@ the checkout, and runs `chezmoi apply`. Everything else happens inside chezmoi:
 | Script | What |
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
+| `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
+| `run_after_60_litellm.sh.tmpl` | local model gateway venv + system unit, keeper-gated (data `litellm = true`) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -106,6 +112,13 @@ snippet above for readability:
   `mtr`, `iftop`, `nmap`, `lsof`, `strace`, `iotop`, `bpftrace`, `sysstat`
   (`sar`/`iostat`/`mpstat`), `perf`, plus `conntrack`, `socat`, `stress-ng`,
   `iperf3`, `hping3`, `tree`
+- **remote access** (distro): `mosh` (roaming/intermittent-link shell; needs
+  UDP `60000-61000` open toward the host) and `tailscale` (mesh VPN). On
+  Ubuntu/Debian the `tailscale` package comes from `pkgs.tailscale.com`,
+  which the bootstrap adds via `.chezmoiscripts/run_once_before_00-tailscale-repo.sh`
+  (Arch has it in `extra/`). `tailscaled` is then enabled and started by
+  `.chezmoiscripts/run_once_after_45_tailscale.sh`; join with
+  `sudo tailscale up`
 
 `perf` comes from `linux-tools-generic` on Ubuntu, i.e. the archive's newest
 kernel tools rather than the running kernel. On a host whose kernel is older
@@ -123,6 +136,12 @@ In `hybrid` mode `/usr/local/bin/go` points straight at the versioned binary,
 so scripts, systemd, `sudo` and GUI-launched editors see Go with no shim
 overhead. Switching modes is a one-line edit in the data file; the next apply
 re-runs the hook and links (or stops linking) accordingly.
+
+**Hook knobs** for bootstrapping live in the same block, so the hook carries no
+policy of its own: `installer_url` (default `https://mise.run`),
+`install_retries` / `retry_delay_seconds` for flaky downloads, and
+`create_gobin_dir` for the `core:go` GOBIN directory mise exports but never
+creates.
 
 mise's own `install --system` is deliberately not used: `core:go` rejects it
 ("automatic system installation currently supports binary-download backends
@@ -203,6 +222,148 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
   (old fish), `dot_vimrc` deployed via a templated `.chezmoiignore` rule,
   no Neovim/mise/Claude
 
+## Machine-specific services
+
+Some things belong on exactly one machine. Same rule as everywhere else in this
+repo: the files live in the source tree, and chezmoi data decides whether they
+are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
+only).
+
+### WARP proxy
+
+Cloudflare WARP in proxy mode on `127.0.0.1:40000`, used per request
+(`curl -x http://127.0.0.1:40000 ...`); nothing is rerouted globally. Enable it
+on a machine with the data key, then apply:
+
+```toml
+[data]
+warp_proxy = true
+```
+
+`run_after_15_warp_proxy.sh.tmpl` installs the package and sets proxy mode on
+every apply, so it also finishes the setup after registration. Registration is
+manual and once per machine:
+
+```bash
+warp-cli --accept-tos registration new     # prints a URL to approve (--team <name> for Zero Trust)
+warp-cli --accept-tos registration show
+chezmoi apply
+```
+
+Check with `warp-cli --accept-tos settings | grep Mode:` (`Mode: WarpProxy on
+port 40000`; port from `services.warp_proxy.port`).
+
+**Arch:** the hook skips, it is apt-only. Install `cloudflare-warp-bin` from the
+AUR (`yay -S cloudflare-warp-bin`) and run the same `warp-cli` commands; remove
+with `sudo pacman -Rns cloudflare-warp-bin`.
+
+Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
+and remove the package.
+
+### Local model gateway (litellm)
+
+litellm on `127.0.0.1:4000` (port from `services.litellm.port`) in front of Near
+AI Cloud, DeepInfra and OpenRouter, so harnesses talk to one address instead of
+a provider directly:
+
+| Client wire | Endpoint | Why it matters |
+|---|---|---|
+| OpenAI chat | `/v1/chat/completions` | works against Near as-is |
+| OpenAI responses | `/v1/responses` | bridged to chat; Near's own shim rejects tool calls |
+| Anthropic messages | `/v1/messages` | bridged to chat; Near rejects `temperature` on Claude |
+
+Model ids are the dashed group names (`Near/GLM-5.3-Flash`,
+`DeepInfra/DeepSeek-V4-Pro`, `OpenRouter/GPT-6-Luna`, ...); the older spaced
+names still resolve through `router_settings.model_group_alias`.
+
+Enable it on a machine, then apply:
+
+```toml
+[data]
+litellm = true
+
+# upstream keys: env var name -> Bitwarden SM secret id
+[data.litellm_keys]
+NEARAI_API_KEY = "<sm-id>"
+DEEPINFRA_API_KEY = "<sm-id>"
+OPENROUTER_API_KEY = "<sm-id>"
+```
+
+The ids are per-machine data, not repo content: a fork must not inherit ids
+it cannot read, so `software.yaml` carries none. Add or rename a provider by
+editing that map; `up.sh` pairs names and ids for you (sorted by name), and
+the apply warns when the map is missing while `bws = true`.
+
+The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
+builds `~/.litellm/.venv` from the pinned
+`litellm[proxy,extra-proxy]` version in `software.yaml`, generates
+`~/.litellm/master_key.txt` and `~/.litellm/db_password.txt` once (`0600`
+each), and reconciles `litellm-gateway.service`. Installing the system unit
+needs sudo (membership of the `sudo` group or a NOPASSWD rule); without it the
+hook prints one line and leaves the rest of the apply intact.
+
+The unit is a SYSTEM unit (runs as your login user, installed into
+`/etc/systemd/system` by the hook) and the proxy is its **tracked** process:
+`Type=simple`, `Restart=on-failure`, so a crash is restarted instead of
+silently taking the gateway down. `ExecStartPre=up.sh --prepare` does the
+one-off work on every start: starts PostgreSQL in the `litellm-db` container
+on `127.0.0.1:5433` (virtual keys, spend logs), fetches the upstream keys, and
+writes the proxy environment (`0600`, tmpfs) to the unit's
+`RuntimeDirectory`; systemd then execs the proxy with exactly that
+environment.
+
+With the keeper enabled (`bws = true`) the unit also carries
+`Requires=bws-key.service` + `After=bws-key.service` and
+`LoadCredential=bws-token:/run/bws-key/access-token`, so its start job
+**queues** until the keeper is armed and the gateway starts by itself the
+moment the token is entered. `up.sh` then makes one `bws secret list` call and
+indexes the result by the ids from chezmoi data `litellm_keys` (SM allows
+duplicate names). Without `bws = true` the keeper lines are not rendered at
+all and the keys come from an env file, so `litellm = true` alone still works
+on a machine that never enrolled.
+
+The PostgreSQL password is generated per machine and never a fixed literal:
+`DATABASE_URL` and the container both use `db_password.txt`, so another local
+account cannot connect to the published loopback port with a known password.
+
+Enroll a machine (the keeper steps themselves are under *Attended secret
+keeper* above):
+
+```bash
+# in ~/.config/chezmoi/chezmoi.toml:
+#   [data]
+#   litellm = true
+#   bws = true
+#
+#   [data.litellm_keys]
+#   NEARAI_API_KEY = "<sm-id>"   # and the other two providers
+chezmoi apply                                # config + unit install/enable
+sudo systemd-tty-ask-password-agent --query  # arm the keeper; gateway starts
+```
+
+Without a keeper token `up.sh` still accepts an env file (`$LITELLM_ENV_FILE`,
+`~/.litellm/env`, `~/.omnigent/env`), so a machine that never enrolled can
+keep hand-editing `~/.omnigent/env` as before. (`NEARAI_API_KEY` and
+`OPENAI_API_KEY` are the same Near AI Cloud key.)
+
+Clients authenticate with `~/.litellm/vkey.txt`, the virtual key already in
+use, or with the master key from `master_key.txt`.
+
+Check it:
+
+```bash
+systemctl status litellm-gateway.service
+sudo journalctl -u litellm-gateway.service -n 30
+curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
+  http://127.0.0.1:4000/v1/models | head -20
+```
+
+Disable: set `litellm = false`, apply (the config and unit asset become
+ignored), then `sudo systemctl disable --now litellm-gateway.service`,
+`sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
+(which also discards `db_password.txt`, so recreate the container if you keep
+it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
+
 ## What's included
 
 - **Fish shell** - Vi mode, Tide prompt, fzf integration, git aliases
@@ -210,7 +371,7 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 - **Tmux** - Powerline status bar, vim-style navigation, clipboard integration
 - **Kitty** - Gruvbox Dark Soft theme, custom tab bar
 - **Unprivileged-userns sandbox support** - bubblewrap works under Ubuntu's AppArmor userns restriction, for sandboxed agents (`omnigent` `linux_bwrap`, `ai-jail`); see [Unprivileged userns / bwrap](#unprivileged-userns--bwrap)
-- **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`)
+- **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`), plus remote access (`mosh`, `tailscale`)
 
 ### Unprivileged userns / bwrap
 
@@ -456,7 +617,8 @@ it, and a hand-built `~/go/bin/gopls` only shadows the version the editor uses.
 rm -f ~/.local/bin/vale ~/go/bin/gopls
 ```
 
-The mise hook warns about any legacy copy it finds on `PATH`.
+Nothing warns about a leftover copy any more: if a tool runs a version you did
+not expect, check with `type -p <tool>`.
 
 ### Migrating from the previous setup
 
@@ -537,6 +699,8 @@ dotfiles/
 │   │                                # not written to $HOME); *.tmpl render from
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
+│   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
+│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
@@ -550,9 +714,14 @@ dotfiles/
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
+├── private_dot_local/
+│   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
+│                                    # assets installed into /etc by hooks)
+├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
-└── .chezmoiignore                   # Exclusions (templated: .vimrc only on Raspbian)
+└── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,
+                                     # gated services without their data key)
 ```
 
 ### Chezmoi naming conventions
@@ -603,12 +772,14 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
 
 **Known limits, stated rather than hidden:**
 
-- **Bootstrap installers are unverified.** `init.sh` (chezmoi) and the mise hook
-  download official install scripts over TLS and run them. Neither publishes a
-  signature for that script, so pinning a digest in the repo would break on every
-  upstream release. They are fetched to a file with a non-empty check and retried,
-  which catches truncation but not a compromised upstream. `jactionlint`
-  reports this as `unverified-download`, and CI ignores it by message.
+- **Bootstrap installers run unpinned scripts.** The chezmoi installer fetch is
+  the one exception to pinning: the *binary* is version-pinned (`-t
+  "$CHEZMOI_VERSION"`), but the `get.chezmoi.io` script that downloads it is
+  fetched over TLS and executed, and it publishes no signature. The mise
+  installer is the same story.
+  Both are fetched to a file with a non-empty check and retried, which catches
+  truncation but not a compromised upstream. `jactionlint` reports this as
+  `unverified-download`, and CI ignores it by message.
 - **`protoc` and `fortio`** have no checksum in their aqua recipe; their lock
   digests come from mise's metadata service rather than the publisher.
 - **`gopls` is not pinned.** mise has no aqua recipe for it and the `go:` backend
@@ -629,6 +800,110 @@ On each machine, remove hand-installed copies so nothing shadows a pinned tool:
 rm -f ~/.local/bin/{nvim,helm,k3d,kind,kubectl,oh-my-posh,uv,uvx,vale}
 rm -f ~/go/bin/gopls /usr/local/bin/protoc
 ```
+
+### Encrypted secrets (age, post-quantum)
+
+chezmoi's pin (`CHEZMOI_VERSION` in `init.sh`) is the first release whose age
+encryption uses **post-quantum hybrid keys (ML-KEM-768 + X25519) by default**:
+`chezmoi age-keygen` emits an `AGE-SECRET-KEY-PQ-1...` identity and an
+`age1pq1...` recipient, and `chezmoi add --encrypt` produces
+`encrypted_<name>.age` in the source dir. Older builds (2.70.x) can read those
+files but refuse the recipient, so they cannot create them.
+
+Nothing in the repo is encrypted today. The shape if secrets are ever added:
+
+```toml
+# ~/.config/chezmoi/chezmoi.toml
+encryption = "age"
+[age]
+    identity = "~/.config/chezmoi/age/keys.txt"   # 0600, never in the source dir
+    recipient = "age1pq1..."                      # or a recipient file, one per machine
+```
+
+A missing identity aborts `apply` with exit 1, so gate the target instead of
+crashing. `.chezmoiignore` is a template, and its patterns match **target**
+paths, not the `encrypted_` source name:
+
+```
+{{ if not (stat "/home/USER/.config/chezmoi/age/keys.txt") }}secret.env
+{{ end }}
+```
+
+There is no `warn` template function, so emit the warning from a `run_after_*.sh`
+hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
+silently.
+
+### Bitwarden SM machine token keeper (`bws-key.service`)
+
+The keeper and the services that depend on it install **system** units, so the
+hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
+the hook prints one actionable line and the rest of the apply still lands.
+
+Service secrets (provider API keys for the local gateway and credential proxy)
+never live in a file at rest. The machine holds the Bitwarden SM **machine
+access token** only in tmpfs, entered by a human once per boot. Designed for
+headless remote VMs over SSH, but nothing prevents it on a desktop:
+
+- `bws-key.service` (system unit; shipped as an asset in
+  `~/.local/share/dotfiles/` and installed root-owned into
+  `/etc/systemd/system/` by its hook when chezmoi data `bws = true`)
+  starts into `activating` and raises a system password request. Answer it
+  over SSH (the primary path):
+
+  ```bash
+  sudo systemd-tty-ask-password-agent --query
+  # Bitwarden SM machine access token: <paste token>
+  ```
+
+  New SSH sessions also see a broadcast notice while the request is pending.
+  On a machine with a physical console the same request is answered there
+  instead; nothing differs.
+- Once armed, the token sits at `/run/bws-key/access-token` (0600, root,
+  tmpfs) and is gone at the next reboot. `bws` has no token-file option, so
+  consumers pass it through the environment, e.g.
+  `BWS_ACCESS_TOKEN="$(cat /run/bws-key/access-token)" bws secret get <uuid>`
+  (`bws --access-token` takes the value itself, not a path).
+- Services that need secrets declare `Requires=bws-key.service` +
+  `After=bws-key.service`. Their start jobs **queue** while the keeper waits
+  (`TimeoutStartSec=0` is deliberate), so an unattended reboot neither hangs
+  nor starts anything secret-dependent: queued services start by themselves
+  the moment the key is entered, from whichever session armed it.
+- Restarts of an already-armed keeper skip the prompt (the arm script is
+  idempotent and the runtime directory survives restarts within one boot),
+  while an explicit `systemctl stop` removes the runtime directory: stopping
+  the keeper therefore disarms the machine and dependents wait for a fresh
+  key entry.
+
+Enable on a machine (remote VM or localhost, same steps):
+
+```toml
+[data]
+bws = true
+```
+
+then apply and arm via the SSH command above.
+
+To disable on a machine, remove the `bws` key and apply, then clean up the
+installed copies: they live outside `$HOME`, so chezmoi cannot remove them,
+and an already-armed keeper keeps running until it is stopped (removing the
+data key only stops chezmoi managing the assets):
+
+```bash
+sudo systemctl disable --now bws-key.service
+sudo rm -f /etc/systemd/system/bws-key.service /usr/local/sbin/bws-key-arm
+sudo systemctl daemon-reload
+sudo rm -rf /run/bws-key
+```
+
+After that the token is gone and every dependent is gated off again. A reboot
+alone also clears the tmpfs token, but the installed unit would still start
+and prompt at the next boot, so run the commands above if you meant to
+disarm the machine.
+
+Trust model, stated plainly: no TPM on these VMs, so this defends against
+plaintext-at-rest and against unattended secret use, not against root (root
+can always read tmpfs). Same trust level as the sudo model; strictly less
+exposure than a 0600 file on disk.
 
 ## Troubleshooting
 
@@ -705,13 +980,18 @@ upstream breakage: new tool versions, URL rot):
   config for both the Ubuntu and Raspbian branches and parse-checks it with
   `fish -n`; verifies `.chezmoiignore` deploys `.vimrc` only on Raspbian and
   keeps `init.sh`/`update.sh` out of `$HOME`
-- **ubuntu-2404 / archlinux** — full end-to-end: the exact `init.sh` a fresh
-  machine would run, inside the official `ubuntu:24.04` / `archlinux:base-devel`
-  containers as an unprivileged user with sudo, then assertions on the installed
-  state: every mise tool at its pinned version, `/usr/local/bin/go` is a real
+- **ubuntu-2404 / ubuntu-2604 / archlinux** — full end-to-end: the exact
+  `init.sh` a fresh machine would run, inside the official `ubuntu:24.04`,
+  `ubuntu:26.04` (next LTS: catches distro drift early; planned to replace the
+  24.04 job) / `archlinux:base-devel` containers as an unprivileged user with
+  sudo, then assertions on the installed state: every mise tool at its pinned
+  version, `/usr/local/bin/go` is a real
   symlink (no shim), Neovim/kubectl/kind/helm resolve through shims in a login
   shell, distro packages present, the LazyVim config loads with no startup
-  errors, the fish config parses and starts
+  errors, the fish config parses and starts. Both Ubuntu jobs also re-run
+  `init.sh` (bootstrap must be idempotent) and run a full `update.sh` pass.
+  Shared assertions live in `.github/test/common.sh`; the distro scripts keep
+  only bootstrap and the mise-vs-distro negative checks.
 
 The Claude Code installer is skipped in CI (`DOTFILES_CI=1`): claude.ai serves
 HTTP 403 to datacenter IPs, so that install can only be verified on a real
@@ -722,6 +1002,8 @@ To run the same tests locally:
 ```bash
 docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
   ubuntu:24.04 bash /repo/.github/test/ubuntu.sh
+docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
+  ubuntu:26.04 bash /repo/.github/test/ubuntu.sh
 docker run --rm --network host -e DOTFILES_CI=1 -v "$PWD":/repo -w /repo \
   archlinux:base-devel bash /repo/.github/test/arch.sh
 ```
