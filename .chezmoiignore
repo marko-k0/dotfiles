@@ -11,6 +11,7 @@ update.sh
 .config/fish/secrets.fish
 {{ if not (and (hasKey . "bws") .bws) }}.local/share/dotfiles/bws-key.service
 .local/share/dotfiles/bws-key-arm.sh
+.config/bws/config
 {{ end }}
 {{ if not (and (hasKey . "litellm") .litellm) }}.litellm
 .local/share/dotfiles/litellm-gateway.service

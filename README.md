@@ -839,6 +839,26 @@ The keeper and the services that depend on it install **system** units, so the
 hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
 the hook prints one actionable line and the rest of the apply still lands.
 
+The CLI has no region detection: it talks to the US hosts by default, and
+`BWS_SERVER_URL` points **both** api and identity at one host, which cannot
+express the EU cloud (`identity.bitwarden.eu` vs `api.bitwarden.eu`). chezmoi
+therefore manages `~/.config/bws/config` (only on machines with `bws = true`):
+
+```toml
+[data]
+bws_server_api = "https://api.bitwarden.eu"          # EU cloud
+bws_server_identity = "https://identity.bitwarden.eu"
+```
+
+Unset means the US defaults. Do not run `bws config …` by hand on a managed
+machine: the next apply overwrites it.
+
+`bws` also keeps per-token profiles: with a token in the environment it looks
+up a profile named after the token's access-token id, and only falls back to
+`default` when that profile is absent. Because this file is managed, only
+`default` ever exists. A manual `bws config …` that adds a token-named profile
+is reverted by the next apply.
+
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine
 access token** only in tmpfs, entered by a human once per boot. Designed for

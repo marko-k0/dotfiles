@@ -1,5 +1,5 @@
 [Unit]
-Description=Local litellm gateway (Near + DeepInfra + OpenRouter) with PostgreSQL backend
+Description=Local litellm model gateway with PostgreSQL backend
 Documentation=file://{{ .chezmoi.homeDir }}/.litellm/config.yaml
 {{- if and (hasKey . "bws") .bws }}
 # Requires=, not Wants=, is the whole gate: the keeper holds the Bitwarden SM
