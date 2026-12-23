@@ -9,8 +9,8 @@
 #
 # Credentials are environment references (`os.environ/VAR`), never literals.
 # `up.sh --prepare` resolves NEARAI_API_KEY, DEEPINFRA_API_KEY and
-# OPENROUTER_API_KEY from Bitwarden Secrets Manager (ids in
-# .chezmoidata/software.yaml) on every start, using the machine token the
+# OPENROUTER_API_KEY from Bitwarden Secrets Manager (ids from chezmoi data
+# `litellm_keys`) on every start, using the machine token the
 # keeper hands the unit, and writes them to the unit's 0600 tmpfs env file;
 # systemd execs the proxy with it. No keeper enrollment: an env file instead.
 

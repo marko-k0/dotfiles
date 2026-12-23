@@ -281,7 +281,18 @@ Enable it on a machine, then apply:
 ```toml
 [data]
 litellm = true
+
+# upstream keys: env var name -> Bitwarden SM secret id
+[data.litellm_keys]
+NEARAI_API_KEY = "<sm-id>"
+DEEPINFRA_API_KEY = "<sm-id>"
+OPENROUTER_API_KEY = "<sm-id>"
 ```
+
+The ids are per-machine data, not repo content: a fork must not inherit ids
+it cannot read, so `software.yaml` carries none. Add or rename a provider by
+editing that map; `up.sh` pairs names and ids for you (sorted by name), and
+the apply warns when the map is missing while `bws = true`.
 
 The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
 builds `~/.litellm/.venv` from the pinned
@@ -304,10 +315,10 @@ With the keeper enabled (`bws = true`) the unit also carries
 `LoadCredential=bws-token:/run/bws-key/access-token`, so its start job
 **queues** until the keeper is armed and the gateway starts by itself the
 moment the token is entered. `up.sh` then makes one `bws secret list` call and
-indexes the result by the UUIDs in `software.yaml` (SM allows duplicate
-names). Without `bws = true` the keeper lines are not rendered at all and the
-keys come from an env file, so `litellm = true` alone still works on a machine
-that never enrolled.
+indexes the result by the ids from chezmoi data `litellm_keys` (SM allows
+duplicate names). Without `bws = true` the keeper lines are not rendered at
+all and the keys come from an env file, so `litellm = true` alone still works
+on a machine that never enrolled.
 
 The PostgreSQL password is generated per machine and never a fixed literal:
 `DATABASE_URL` and the container both use `db_password.txt`, so another local
@@ -321,6 +332,9 @@ keeper* above):
 #   [data]
 #   litellm = true
 #   bws = true
+#
+#   [data.litellm_keys]
+#   NEARAI_API_KEY = "<sm-id>"   # and the other two providers
 chezmoi apply                                # config + unit install/enable
 sudo systemd-tty-ask-password-agent --query  # arm the keeper; gateway starts
 ```

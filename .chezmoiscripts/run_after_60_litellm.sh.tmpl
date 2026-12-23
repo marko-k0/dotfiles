@@ -88,8 +88,13 @@ fi
 
 # Upstream keys are not rendered at apply time: the unit fetches them from
 # Bitwarden Secrets Manager when it starts, using the machine token the keeper
-# hands it. Three states matter, and the rendered unit only depends on the
-# keeper when `bws = true` was set for this machine.
+# hands it. The ids they map to are per-machine chezmoi data (`litellm_keys`),
+# not repo content. Three states matter, and the rendered unit only depends on
+# the keeper when `bws = true` was set for this machine.
+{{ if not (hasKey . "litellm_keys") }}
+warn "no [data] litellm_keys in chezmoi.toml: no provider key can be fetched"
+warn '  run: chezmoi data | grep litellm_keys   after adding the map'
+{{ end }}
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 \
         && sudo systemctl cat bws-key.service >/dev/null 2>&1; then
     if sudo systemctl is-active --quiet bws-key.service; then

@@ -83,15 +83,19 @@ read_key() {
     grep -oE "^[[:space:]]*${key}=.*" "$file" | head -1 | cut -d= -f2- | tr -d '"' || true
 }
 
-# Upstream provider keys. Preferred source: Bitwarden Secrets Manager, reached
-# with the machine token the keeper hands this unit (root-owned at rest, a
-# read-only copy in $CREDENTIALS_DIRECTORY here, never on a command line).
-# Second source: an env file, for machines with no keeper enrollment.
-SM_UUIDS=({{ .services.litellm.keys.near }}
-          {{ .services.litellm.keys.deepinfra }}
-          {{ .services.litellm.keys.openrouter }})
-SM_VARS=(NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY)
-
+# Upstream provider keys: env var name -> Bitwarden SM secret id, supplied per
+# machine as chezmoi data `litellm_keys`, so no id ever sits in the repo. The
+# preferred source is Secrets Manager, reached with the machine token the
+# keeper hands this unit (root-owned at rest, a read-only copy in
+# $CREDENTIALS_DIRECTORY here, never on a command line). Second source: an env
+# file, for machines with no keeper enrollment.
+{{ if hasKey . "litellm_keys" -}}
+SM_VARS=({{ range $name, $id := .litellm_keys }}{{ $name }} {{ end }})
+SM_UUIDS=({{ range $name, $id := .litellm_keys }}{{ $id }} {{ end }})
+{{ else -}}
+SM_VARS=()
+SM_UUIDS=()
+{{ end }}
 PY_BIN="${LL_DIR}/.venv/bin/python"
 [ -x "$PY_BIN" ] || PY_BIN="$(command -v python3 || true)"
 
@@ -111,11 +115,15 @@ fi
 
 # One bws call per run: each invocation opens a session and the service
 # rate-limits many sessions from one address. Index the result by id, because
-# SM allows duplicate secret names and the id in software.yaml is the only
+# SM allows duplicate secret names and the id from `litellm_keys` is the only
 # stable handle. Values never go to a file, argv or the log.
 sm_keys() {
     local json i val
     [ -n "$BWS_TOKEN" ] || return 1
+    if [ "${#SM_VARS[@]}" -eq 0 ]; then
+        warn "no [data] litellm_keys in chezmoi.toml: no key can be mapped to an SM id"
+        return 1
+    fi
     if ! command -v bws >/dev/null 2>&1; then
         warn "bws not on PATH (mise shims missing?)"
         return 1
@@ -129,7 +137,7 @@ sm_keys() {
         warn "bws secret list failed: token rejected, or the service is unreachable"
         return 1
     fi
-    for i in 0 1 2; do
+    for i in "${!SM_VARS[@]}"; do
         val="$(printf '%s' "$json" | "$PY_BIN" -c 'import json, sys
 sid = sys.argv[1]
 print(next((s.get("value", "") for s in json.load(sys.stdin)
