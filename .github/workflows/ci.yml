@@ -161,6 +161,8 @@ jobs:
             'hook must install the unit into the system manager path'
           must_have /tmp/bws-enabled.sh 'enable --now --no-block' \
             'hook must not block chezmoi apply while the keeper waits'
+          must_have /tmp/bws-enabled.sh 'this hook needs sudo' \
+            'hook must say so instead of dying when the apply user has no sudo'
           # bws has no token-file option (only BWS_ACCESS_TOKEN / --access-token),
           # so documenting a token-file env var would hand consumers a broken
           # contract. Guard the claim everywhere it could reappear.
@@ -231,7 +233,7 @@ jobs:
           # The apply output must keep telling the user how to enroll, and that
           # the gateway waits for the keeper instead of starting keyless.
           for pair in 'bws = true' 'chezmoi apply' 'bws-key.service' \
-                      'systemd-tty-ask-password-agent'; do
+                      'systemd-tty-ask-password-agent' 'this hook needs sudo'; do
             grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
               echo "ERROR: litellm hook lost its enrollment hint: ${pair}" >&2
               exit 1; }

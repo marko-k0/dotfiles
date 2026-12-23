@@ -48,13 +48,18 @@ fi
 # Both the unit and the arm script run as root from the system manager, so
 # install root-owned copies outside $HOME. Exact bytes from the repo each
 # apply; the arm script is chmod'd AFTER the move so a partial copy can never
-# be executable.
+# be executable. This needs sudo (sudo group or NOPASSWD): without it, stop
+# with one actionable line instead of dying on sudo's error.
 if [ ! -r "$ARM_SRC" ] || [ ! -r "$UNIT_SRC" ]; then
     warn "keeper assets missing under ${UNIT_SRC%/*}; run the chezmoi apply that wrote them"
     exit 0
 fi
-sudo install -m 0700 -o root -g root "$ARM_SRC" "$ARM_DST"
-sudo install -m 0644 -o root -g root "$UNIT_SRC" "$UNIT_DST"
+if ! sudo install -m 0700 -o root -g root "$ARM_SRC" "$ARM_DST" \
+        || ! sudo install -m 0644 -o root -g root "$UNIT_SRC" "$UNIT_DST"; then
+    warn "cannot install the keeper under ${UNIT_DST%/*}: this hook needs sudo"
+    warn "  add the user to the sudo group (or grant NOPASSWD), then: chezmoi apply"
+    exit 0
+fi
 
 # Unit file was just (re)installed above; systemd must re-read it.
 sudo systemctl daemon-reload || warn "systemctl daemon-reload failed"

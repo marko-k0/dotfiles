@@ -298,7 +298,9 @@ The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
 builds `~/.litellm/.venv` from the pinned
 `litellm[proxy,extra-proxy]` version in `software.yaml`, generates
 `~/.litellm/master_key.txt` and `~/.litellm/db_password.txt` once (`0600`
-each), and reconciles `litellm-gateway.service`.
+each), and reconciles `litellm-gateway.service`. Installing the system unit
+needs sudo (membership of the `sudo` group or a NOPASSWD rule); without it the
+hook prints one line and leaves the rest of the apply intact.
 
 The unit is a SYSTEM unit (runs as your login user, installed into
 `/etc/systemd/system` by the hook) and the proxy is its **tracked** process:
@@ -804,6 +806,10 @@ hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
 silently.
 
 ### Bitwarden SM machine token keeper (`bws-key.service`)
+
+The keeper and the services that depend on it install **system** units, so the
+hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
+the hook prints one actionable line and the rest of the apply still lands.
 
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine

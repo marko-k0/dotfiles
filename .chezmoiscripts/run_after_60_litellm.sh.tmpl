@@ -114,15 +114,22 @@ fi
 
 # The unit is a SYSTEM unit: when the keeper is enabled it must be able to
 # Requires= it, and dependencies do not cross systemd managers. chezmoi cannot
-# write /etc, so the rendered copy ships as an asset and is installed here.
+# write /etc, so the rendered copy ships as an asset and is installed here -
+# which needs sudo: membership of the sudo group or a NOPASSWD rule. Without
+# it the apply must not die mid-way on sudo's own error, so say so once and
+# leave everything else (config, venv, keys) applied.
 # `restart` (not `start`) matters: only a new start runs ExecStartPre again.
 UNIT_SRC="$HOME/.local/share/dotfiles/litellm-gateway.service"
 UNIT_DST=/etc/systemd/system/litellm-gateway.service
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
     if [ ! -r "$UNIT_SRC" ]; then
         warn "unit asset missing at ${UNIT_SRC} (chezmoi apply first)"
+    elif ! sudo install -m 0644 "$UNIT_SRC" "$UNIT_DST"; then
+        warn "cannot install ${UNIT_DST}: this hook needs sudo"
+        warn "  add the user to the sudo group (or grant NOPASSWD), then:"
+        warn "  chezmoi apply"
+        exit 0
     else
-        sudo install -m 0644 "$UNIT_SRC" "$UNIT_DST"
         sudo systemctl daemon-reload || warn "daemon-reload failed"
         sudo systemctl enable litellm-gateway.service >/dev/null 2>&1 \
             || warn "could not enable litellm-gateway.service"
