@@ -501,9 +501,18 @@ on `PATH`.
 `GOPATH`/`GOBIN` exports (`<mise install>/packages` and `<mise install>/bin`)
 ahead of everything else, and the shim re-exports them for the process it starts,
 so `go install` there lands in mise's install dir and the module cache in mise's
-packages dir. Setting `GOPATH`/`GOBIN` in the shell cannot override that. In
-those shells use the linked binary (`/usr/local/bin/go install ...`) when the
-workspace matters, or accept mise's own directories.
+packages dir. Setting `GOPATH`/`GOBIN` in the shell cannot override that.
+
+The linked binary is only half a fix: it ignores the shim, but it still inherits
+the shell's environment, so `/usr/local/bin/go install ...` inside an activated
+shell writes to mise's `GOBIN` as well. Clear both to keep the output in the
+workspace:
+
+```bash
+env -u GOBIN GOPATH="$HOME/Dev/go" /usr/local/bin/go install ./...
+```
+
+Without that, accept mise's own directories.
 
 ### Migrating from the previous setup
 
