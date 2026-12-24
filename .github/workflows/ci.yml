@@ -434,8 +434,12 @@ jobs:
           # is exempt: it is the legacy vim-only set and runs no mise tools.
           tools_section="$(sed -n '/^  tools:/,/^[a-z]/p' .chezmoidata/software.yaml)"
           for distro in debian arch; do
+            # Strip the inline comment before splitting: `for pkg in $pkgs`
+            # word-splits, so a comment like "(tailscaled)" used to become a
+            # token and turn the grep below into a regex error, which silently
+            # skipped the assertion for that package.
             pkgs="$(sed -n "/^  ${distro}:/,/^  [a-z]/p" .chezmoidata/software.yaml \
-              | grep -E '^    - ' | sed 's/^    - //')"
+              | grep -E '^    - ' | sed 's/^    - //; s/[[:space:]]*#.*$//')"
             for pkg in $pkgs; do
               # herestring, not a pipe: `printf | grep -q` under pipefail can
               # return 141 when grep exits before printf finishes (SC2337).

@@ -53,7 +53,10 @@ if status is-interactive
     set -gx VISUAL {{ $editor }}
 end
 
-set -gx GOPATH $HOME/go
+# Module cache and `go install` output live with the code, not at $HOME. The
+# mise hook writes the same value into Go's own env file, which is what callers
+# that never source fish read; this line is what the PATH loop below needs.
+set -gx GOPATH $HOME/Dev/go
 {{- if $isRaspbian }}
 # fish_add_path not available in Fish < 3.2; set PATH explicitly
 for p in $GOPATH/bin $HOME/.cargo/bin $HOME/.local/bin

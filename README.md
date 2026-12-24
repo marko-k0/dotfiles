@@ -718,16 +718,53 @@ rm ~/.local/bin/kubectl ~/.local/bin/kind         # after checking each one
 
 Hand-installed copies that are now pinned (`vale`) should also be removed so
 they cannot shadow the mise copy. `gopls` is not pinned: Neovim's Mason installs
-it, and a hand-built `~/go/bin/gopls` only shadows the version the editor uses.
+it, and a hand-built `gopls` in `$GOPATH/bin` only shadows the version the editor uses.
 
 ```bash
-rm -f ~/.local/bin/vale ~/go/bin/gopls
+rm -f ~/.local/bin/vale ~/Dev/go/bin/gopls
 ```
 
 Nothing warns about a leftover copy any more: if a tool runs a version you did
 not expect, check with `type -p <tool>`.
 
+### Go workspace layout
+
+`GOPATH` is `~/Dev/go`, so the module cache and `go install` output live with the
+code. That holds for anything that runs the linked binary: `go` is a real binary
+in `/usr/local/bin`, so scripts, systemd units and GUI editors never see fish's
+variables or mise's `[env]`, and the mise hook therefore runs
+`go env -w GOPATH=$HOME/Dev/go`, writing `~/.config/go/env` (Go's own interface,
+left unmanaged) where every invocation reads it. `GOBIN` is not written there, so
+installed programs fall back to `$GOPATH/bin`, which is the directory fish puts
+on `PATH`; the same hook creates it, because fish skips a PATH entry that does not
+exist yet and Go only creates it on the first `go install`.
+
+**Exception: a mise-activated shell.** Activation puts mise's shims *and* its own
+`GOPATH`/`GOBIN` exports (`<mise install>/packages` and `<mise install>/bin`)
+ahead of everything else, and the shim re-exports them for the process it starts,
+so `go install` there lands in mise's install dir and the module cache in mise's
+packages dir. Setting `GOPATH`/`GOBIN` in the shell cannot override that.
+
+The linked binary is only half a fix: it ignores the shim, but it still inherits
+the shell's environment, so `/usr/local/bin/go install ...` inside an activated
+shell writes to mise's `GOBIN` as well. Clear both to keep the output in the
+workspace:
+
+```bash
+env -u GOBIN GOPATH="$HOME/Dev/go" /usr/local/bin/go install ./...
+```
+
+Without that, accept mise's own directories.
+
 ### Migrating from the previous setup
+
+**GOPATH moved to `~/Dev/go`.** A machine that still has `~/go` can rename it,
+which is instant on the same filesystem and path-independent for the module
+cache:
+
+```bash
+mkdir -p ~/Dev && [ -e ~/go ] && [ ! -e ~/Dev/go ] && mv ~/go ~/Dev/go
+```
 
 **If you already have a global mise config, merge it first.** This repo now
 manages `~/.config/mise/config.toml`, and `chezmoi apply` replaces that file
@@ -891,7 +928,7 @@ mise x gitleaks@8.30.1 -- gitleaks detect --source . --no-git --redact
   digests come from mise's metadata service rather than the publisher.
 - **`gopls` is not pinned.** mise has no aqua recipe for it and the `go:` backend
   builds from source (a module fetch that can fail behind a proxy), so the editor
-  uses Mason's copy. Nothing shadows it once `~/go/bin/gopls` is removed.
+  uses Mason's copy. Nothing shadows it once `$GOPATH/bin/gopls` is removed.
 - **No signature gate on plugins.** `edit-secret`, `df-pv` and `foreach` are
   pinned by digest only, and mise has no per-platform `checksum` option, so
   those digests live in the lock rather than in `software.yaml`. A digest pin
@@ -905,7 +942,7 @@ On each machine, remove hand-installed copies so nothing shadows a pinned tool:
 
 ```bash
 rm -f ~/.local/bin/{nvim,helm,k3d,kind,kubectl,oh-my-posh,uv,uvx,vale}
-rm -f ~/go/bin/gopls /usr/local/bin/protoc
+rm -f ~/Dev/go/bin/gopls /usr/local/bin/protoc
 ```
 
 ### Encrypted secrets (age, post-quantum)

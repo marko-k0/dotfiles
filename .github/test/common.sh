@@ -104,6 +104,12 @@ check_core_binaries() {
     # Hybrid mode: go is a real binary in /usr/local/bin (no shims, no mise)
     test -x /usr/local/bin/go
     /usr/local/bin/go version
+    # Linked, not shimmed, so GOPATH has to come from Go's own env file: ~/go
+    # here means a script or editor is about to build a second module cache.
+    go_gopath="$(su tester -c 'env -u GOPATH /usr/local/bin/go env GOPATH' 2>/dev/null || true)"
+    [ "$go_gopath" = "$TEST_HOME/Dev/go" ] || {
+        echo "ERROR: go env GOPATH is '${go_gopath}', expected ${TEST_HOME}/Dev/go" >&2
+        exit 1; }
     test -x /usr/bin/fish
     test -x /usr/bin/direnv
     test -f "$TEST_HOME/.config/fish/config.fish"
