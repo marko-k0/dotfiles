@@ -15,7 +15,8 @@
 # What it can reach:
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
 #   - the toolchain, read-only (~/.local/bin, ~/.local/share/mise, ~/.gitconfig)
-#   - its own state, read-write (sessions, socket, caches), separate from ~/.jcode
+#   - its own state, read-write (sessions, socket), separate from ~/.jcode
+#   - a host cache directory as ~/.cache, which it cannot rename
 #   - ~/.jcode/config.toml, read-only, for the providers and models you already
 #     configured (it holds the local gateway key, which is loopback-only)
 #   - /usr, /etc, /dev, /proc
@@ -34,10 +35,17 @@ WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
 STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
 JHOME="$STATE/home"
 RUN="$STATE/run"
+# Language caches live outside $STATE on purpose. $STATE is mounted read-write
+# inside the sandbox, so anything under it can be replaced by a session, and a
+# symlink left at a bind source makes the next launch mount whatever it points
+# at (replace $STATE/cache with a link to $HOME and the real home appears at
+# ~/.cache). A directory the sandbox cannot reach cannot be swapped that way;
+# the wrapper still refuses symlinks as defence in depth.
+CACHE="${JCODE_SANDBOX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/jcode-sandbox}"
 # The tmpfs that hides $HOME holds no copy of it (it starts empty), but what a
-# tool writes there costs RAM: language caches go to $STATE/cache on disk, and
-# the rest is capped so a runaway write fails with ENOSPC instead of eating half
-# the machine's memory.
+# tool writes there costs RAM: language caches go to $CACHE on disk, outside the
+# sandbox-writable state, and the rest is capped so a runaway write fails with
+# ENOSPC instead of eating half the machine's memory.
 HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
 
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
@@ -72,6 +80,13 @@ OPTIONAL_RO=()
 if [ -e "$HOME/.gitconfig" ]; then
     OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
 fi
+# The toolchain mounts are optional for the same reason: a home without them (a
+# minimal box, or a scratch HOME in a test) must not become a bwrap abort.
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
+    if [ -e "$d" ]; then
+        OPTIONAL_RO+=(--ro-bind "$d" "$d")
+    fi
+done
 # Providers come from the host's config.toml when it exists. A machine that has
 # never run jcode has none yet, and bwrap aborts on a missing bind source. This
 # one is expanded after the $STATE bind: a later mount over a parent path would
@@ -110,9 +125,7 @@ sandbox() {
         --tmpfs /run \
         --size "$HOME_TMPFS_BYTES" \
         --tmpfs "$HOME" \
-        --bind "$STATE/cache" "$HOME/.cache" \
-        --ro-bind "$HOME/.local/bin" "$HOME/.local/bin" \
-        --ro-bind "$HOME/.local/share/mise" "$HOME/.local/share/mise" \
+        --bind "$CACHE" "$HOME/.cache" \
         "${OPTIONAL_RO[@]}" \
         --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
         --bind "$STATE" "$STATE" \
@@ -129,12 +142,12 @@ prepare_state() {
     # one of these paths would make bwrap bind whatever it points at. That is
     # how a session could hand the next one the real $HOME as ~/.cache.
     local d
-    for d in "$STATE" "$STATE/cache" "$JHOME" "$RUN"; do
+    for d in "$STATE" "$JHOME" "$RUN" "$CACHE"; do
         if [ -L "$d" ]; then
             die "$d is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
     done
-    mkdir -p "$JHOME" "$RUN" "$STATE/cache"
+    mkdir -p "$JHOME" "$RUN" "$CACHE"
     chmod 0700 "$STATE" "$JHOME" "$RUN"
     # Placeholder only: the host's config.toml, when there is one, is
     # bind-mounted over it read-only, so nothing inside can rewrite provider
