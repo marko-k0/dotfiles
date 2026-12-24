@@ -72,6 +72,14 @@ OPTIONAL_RO=()
 if [ -e "$HOME/.gitconfig" ]; then
     OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
 fi
+# Providers come from the host's config.toml when it exists. A machine that has
+# never run jcode has none yet, and bwrap aborts on a missing bind source. This
+# one is expanded after the $STATE bind: a later mount over a parent path would
+# shadow an earlier one, leaving the empty placeholder visible instead.
+CONFIG_RO=()
+if [ -r "$HOME/.jcode/config.toml" ]; then
+    CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
+fi
 
 sandbox() {
     local env_args=(
@@ -108,7 +116,7 @@ sandbox() {
         "${OPTIONAL_RO[@]}" \
         --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
         --bind "$STATE" "$STATE" \
-        --ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml" \
+        "${CONFIG_RO[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
@@ -128,8 +136,9 @@ prepare_state() {
     done
     mkdir -p "$JHOME" "$RUN" "$STATE/cache"
     chmod 0700 "$STATE" "$JHOME" "$RUN"
-    # Placeholder only: the host's config.toml is bind-mounted over it read-only,
-    # so nothing jcode does inside can rewrite provider settings or the key.
+    # Placeholder only: the host's config.toml, when there is one, is
+    # bind-mounted over it read-only, so nothing inside can rewrite provider
+    # settings. Without a host config the sandbox still starts, providerless.
     [ -e "$JHOME/config.toml" ] || : > "$JHOME/config.toml"
 }
 

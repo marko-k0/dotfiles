@@ -1,0 +1,57 @@
+#!/bin/bash
+# Point jcode at the local litellm gateway.
+#
+# The provider profile lives in ~/.jcode/config.toml, a file jcode rewrites
+# (model selection, update checks, hotkeys), so this script only ever appends:
+# an existing [providers.litellm] block wins and nothing else in the file is
+# touched. Deployed only where the gateway exists, using the same gate as the
+# litellm hook (data `litellm = true` makes ~/.litellm/config.yaml appear).
+#
+# The gateway does not authenticate, so `api_key` is an empty string: jcode
+# refuses a provider with no key field at all, but accepts an empty value and
+# never needs a secret here.
+set -euo pipefail
+log() { echo "==> [jcode] $*"; }
+
+if [ ! -f "$HOME/.litellm/config.yaml" ]; then
+    # echo, not log(): CI asserts this exact line from outside the script.
+    echo "==> [jcode] no local gateway on this machine, skipping"
+    exit 0
+fi
+
+JCODE_CFG="$HOME/.jcode/config.toml"
+PORT="{{ .services.litellm.port }}"
+# The gateway's default group; another model is a one-line edit or /model.
+DEFAULT_MODEL="Near/GLM-5.3-Flash"
+
+mkdir -p "$HOME/.jcode"
+[ -e "$JCODE_CFG" ] || : > "$JCODE_CFG"
+
+if grep -q '^\[providers\.litellm\]' "$JCODE_CFG"; then
+    log "litellm profile already in ${JCODE_CFG}, leaving it alone"
+    exit 0
+fi
+
+# Decided before the redirect: reading a file while appending to it is a lint
+# finding (SC2094) and a real hazard if the two ever interleave.
+need_default=0
+if ! grep -qE '^[[:space:]]*default_provider[[:space:]]*=' "$JCODE_CFG"; then
+    need_default=1
+fi
+
+{
+    if [ "$need_default" -eq 1 ]; then
+        printf '[provider]\ndefault_provider = "litellm"\n\n'
+    fi
+    printf '[providers.litellm]\n'
+    printf 'type = "openai-compatible"\n'
+    printf 'base_url = "http://127.0.0.1:%s/v1"\n' "$PORT"
+    printf 'api_key = ""\n'
+    printf 'default_model = "%s"\n' "$DEFAULT_MODEL"
+    printf '\n[[providers.litellm.models]]\n'
+    printf 'id = "%s"\n' "$DEFAULT_MODEL"
+    printf '\n# The gateway serves more groups than this: pick them with /model, or\n'
+    printf '# refresh the catalog with /model refresh.\n'
+} >> "$JCODE_CFG"
+
+log "wrote the litellm profile to ${JCODE_CFG} (127.0.0.1:${PORT}, no key)"

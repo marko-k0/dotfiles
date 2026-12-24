@@ -433,7 +433,7 @@ Mount list, which is the whole policy:
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
-| `~/.jcode/config.toml` | ro | providers and models you already configured |
+| `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
 | `~/.cache` | rw | `$STATE/cache` on disk, so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
 
@@ -464,6 +464,20 @@ so it can never produce a `jcode` command. `rename_exe = "jcode"` renames the
 launcher (it finds its `.bin` through its own resolved path), `filter_bins` keeps
 that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
 `./lock.sh` records a digest per platform.
+
+## The local gateway profile
+
+Where the litellm gateway exists (`litellm = true` makes `~/.litellm/config.yaml`
+appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` writes a
+`[providers.litellm]` block into `~/.jcode/config.toml` when there is none yet,
+and never touches the file otherwise: jcode rewrites that file on its own
+(model choice, update checks, hotkeys), so it is owned by jcode, not chezmoi.
+
+The gateway does not authenticate, so `api_key` is an empty string. jcode
+refuses a provider with no key field at all, but accepts an empty one, which
+keeps every secret out of a file chezmoi or a fork might read. Only the default
+group is listed; pick the rest from the gateway with `/model`, or refresh the
+catalog with `/model refresh`.
 
 The pin only holds if jcode does not replace itself: release builds default to
 `--auto-update` on startup, which would overwrite the pinned binary. Turn that
