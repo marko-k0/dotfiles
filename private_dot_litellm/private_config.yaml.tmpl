@@ -160,10 +160,12 @@ model_list:
   # ---------------- OpenRouter (wide catalog; fp8/bf16 pinned) ----------------
   # ZDR is ENABLED at the account level, so non-compliant endpoints are already
   # excluded (for GLM 5.3 Flash that removes StreamLake, GMICloud, AtlasCloud).
-  # Every group below sends provider.quantizations=["fp8","bf16"] through
-  # extra_body, so OpenRouter never routes to the cheap-but-degraded fp4/int4
-  # endpoints. Headline models also pin a ZDR-compliant order list instead of
-  # relying on price-based load balancing.
+  # Every open-weight group below sends provider.quantizations=["fp8","bf16"]
+  # through extra_body, so OpenRouter never routes to the cheap-but-degraded
+  # fp4/int4 endpoints; proprietary models (GPT-6 Luna, the Claude groups) have
+  # no quantization label and say so at their own entry. Headline models also
+  # pin a ZDR-compliant order list instead of relying on price-based load
+  # balancing.
   - model_name: "OpenRouter/DeepSeek-V4.1-Flash"
     litellm_params:
       # 1017 snapshot: newer (Oct 17), strictly cheaper than the older slug
@@ -304,6 +306,56 @@ model_list:
       input_cost_per_token: 0.00000010
       output_cost_per_token: 0.00000050
 
+  # Proprietary Claude models: endpoints carry no quantization label, so no fp8
+  # filter (as with GPT-6 Luna). Slugs use dots, unlike the open-weight ids
+  # above, and are the canonical ones from OpenRouter's /models listing; prices
+  # match that listing. These are the only route to Claude with a funded
+  # account, since Near's Claude groups answer 402 until it is topped up.
+  - model_name: "OpenRouter/Claude-Haiku-5.5"
+    litellm_params:
+      model: openai/anthropic/claude-haiku-5.5
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000005
+      cache_read_input_token_cost: 0.00000001
+
+  - model_name: "OpenRouter/Claude-Sonnet-5.5"
+    litellm_params:
+      model: openai/anthropic/claude-sonnet-5.5
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.000002
+      output_cost_per_token: 0.00001
+      cache_read_input_token_cost: 0.0000001
+
+  - model_name: "OpenRouter/Claude-Opus-5.5"
+    litellm_params:
+      model: openai/anthropic/claude-opus-5.5
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      use_chat_completions_api: true
+      extra_body:
+        provider:
+          sort: "price"
+          allow_fallbacks: true
+    model_info:
+      input_cost_per_token: 0.000004
+      output_cost_per_token: 0.00002
+      cache_read_input_token_cost: 0.0000002
+
 # Old space-style display names still cached in pi sessions launched before
 # the dash-rename (2026-10-07 11:48). Alias them onto the dashed groups so
 # stale sessions keep working.
@@ -320,17 +372,21 @@ router_settings:
     "DeepInfra/DeepSeek V4.1 Flash": "DeepInfra/DeepSeek-V4.1-Flash"
     "DeepInfra/DeepSeek V4 Pro": "DeepInfra/DeepSeek-V4-Pro"
     "DeepInfra/GLM 5.3 Flash": "DeepInfra/GLM-5.3-Flash"
+    "OpenRouter/Claude Haiku 5.5": "OpenRouter/Claude-Haiku-5.5"
+    "OpenRouter/Claude Sonnet 5.5": "OpenRouter/Claude-Sonnet-5.5"
+    "OpenRouter/Claude Opus 5.5": "OpenRouter/Claude-Opus-5.5"
 
 litellm_settings:
   drop_params: true
   request_timeout: 600
 
 general_settings:
-  # Local-only key, read from the environment: up.sh exports it after reading
-  # ~/.litellm/master_key.txt, which the chezmoi hook generates once per
-  # machine. Nothing secret lives in this repo.
-  master_key: os.environ/LITELLM_MASTER_KEY
-  # The proxy refuses short master keys unless this is set, and the key may
-  # legitimately be a short local one: the listener is 127.0.0.1 only, and the
-  # keys clients actually use are the virtual keys in Postgres.
+  # No master key on purpose: the proxy authenticates nothing and accepts any
+  # credential, which lets clients point at it without holding a secret. The
+  # listener is 127.0.0.1 only, so that trade is loopback-scoped. Side effects:
+  # /key/generate and /spend/logs answer without credentials, spend rows are
+  # attributed to `litellm_proxy_master_key`, and the admin route set is
+  # reachable by any local process.
+  #
+  # litellm refuses to boot without this flag when no master key is set.
   dangerously_permit_weak_or_unset_master_key: true
