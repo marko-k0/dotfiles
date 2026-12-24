@@ -311,3 +311,60 @@ services:
     # only). Account registration stays manual and per machine:
     #   warp-cli --accept-tos registration new
     port: 40000
+
+  omnigent:
+    # Agent host (web UI + ACP harnesses), installed as a uv tool. Deployed only
+    # where chezmoi data opts in: `[data] omnigent = true`, plus the machine's
+    # own identity and origins (omnigent_host_name, omnigent_host_id,
+    # omnigent_origins) -- those say *which* machine this is, so they are data,
+    # not repo content.
+    version: "0.26.0"
+    port: 6767
+
+    # Curated model list, applied to every harness. It is load-bearing for
+    # jcode, whose ACP picker never queries a provider and treats fewer than two
+    # ids as "no choices"; the native harnesses would otherwise fill their
+    # pickers from the gateway's live listing, which repeats each group under
+    # its spaced alias. OpenRouter/Qwen3.8-Flash is left out on purpose: the
+    # group exists in the gateway but upstream answers 404 "no endpoints"
+    # (checked by request, not by reading the config).
+    model_allowlist:
+      - Near/GLM-5.3-Flash
+      - Near/DeepSeek-V4.1-Flash
+      - Near/Qwen3.6-35B-A3B
+      - Near/GPT-5.6-Luna
+      - Near/GPT-6-Luna
+      - Near/Claude-Sonnet-5
+      - Near/Claude-Opus-5
+      - Near/Grok-4.7
+      - Near/Kimi-K2.6
+      - DeepInfra/DeepSeek-V4.1-Flash
+      - DeepInfra/DeepSeek-V4-Pro
+      - DeepInfra/GLM-5.3-Flash
+      - OpenRouter/GLM-5.3-Flash
+      - OpenRouter/GLM-5.3
+      - OpenRouter/DeepSeek-V4-Flash
+      - OpenRouter/DeepSeek-V4.1-Flash
+      - OpenRouter/DeepSeek-V4-Pro
+      - OpenRouter/Kimi-K2.6
+      - OpenRouter/GPT-OSS-120B
+      - OpenRouter/GPT-6-Luna
+      - OpenRouter/Claude-Haiku-5.5
+      - OpenRouter/Claude-Sonnet-5.5
+      - OpenRouter/Claude-Opus-5.5
+
+    # Handled harness name -> provider and default model. Keep this to the ones
+    # actually used; anything else inherits the defaults above or nothing.
+    harnesses:
+      jcode:
+        provider: litellm
+        default_model: OpenRouter/GLM-5.3-Flash
+      pi-native:
+        provider: litellm
+        default_model: OpenRouter/GLM-5.3-Flash
+      codex-native:
+        provider: litellm-responses
+        default_model: OpenRouter/GLM-5.3-Flash
+      claude-native:
+        provider: litellm
+        default_model: OpenRouter/Claude-Sonnet-5.5

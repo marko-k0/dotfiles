@@ -1,0 +1,77 @@
+# Managed by chezmoi from .chezmoidata/software.yaml + this machine's
+# `[data]` (omnigent_host_name, omnigent_host_id, omnigent_origins). Do not edit
+# here: change the data and run `chezmoi apply`.
+#
+# Only config.yaml is managed. Runtime state next to it -- chat.db, artifacts/,
+# daemons/, cache/ -- is left alone. omnigent writes a generated host identity
+# into this file when `host:` is absent, so host_id/host_name come from data:
+# a managed file must never need to be written by the app.
+#
+# The local gateway does not authenticate (see ~/.litellm/config.yaml), so the
+# provider refs carry a placeholder instead of a key. It must be non-empty:
+# omnigent parses an empty api_key_ref away and then complains that the family
+# has no credential at all. Nothing secret is involved, and no environment
+# variable has to exist for this file to work.
+
+cors:
+  allow_credentials: true
+  allow_headers:
+  - '*'
+  allow_methods:
+  - '*'
+  origins:
+{{- range .omnigent_origins }}
+  - {{ . }}
+{{- end }}
+
+{{- /* Refuse to render without the machine identity: a managed config must
+       never need omnigent to write into it (it auto-generates host_id when the
+       section is missing, which would then show up as chezmoi drift). */}}
+{{- if not (hasKey . "omnigent_host_id") }}{{ fail "omnigent: set [data] omnigent_host_id in ~/.config/chezmoi/chezmoi.toml (32-char hex, one per machine)" }}{{ end }}
+{{- if not (hasKey . "omnigent_host_name") }}{{ fail "omnigent: set [data] omnigent_host_name in ~/.config/chezmoi/chezmoi.toml" }}{{ end }}
+{{- if not (hasKey . "omnigent_origins") }}{{ fail "omnigent: set [data] omnigent_origins (list of URLs) in ~/.config/chezmoi/chezmoi.toml" }}{{ end }}
+
+host:
+  host_id: {{ printf "%q" .omnigent_host_id }}
+  name: {{ printf "%q" .omnigent_host_name }}
+
+inference:
+  harnesses:
+{{- $svc := .services.omnigent }}
+{{- range $name, $h := $svc.harnesses }}
+    {{ printf "%q" $name }}:
+      default_model: {{ $h.default_model }}
+      model_allowlist:
+{{- range $svc.model_allowlist }}
+      - {{ . }}
+{{- end }}
+      provider: {{ $h.provider }}
+{{- end }}
+
+providers:
+  litellm:
+    kind: key
+    anthropic:
+      api_key_ref: "unused"
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}
+    openai:
+      api_key_ref: "unused"
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
+      wire_api: chat
+  litellm-responses:
+    kind: key
+    openai:
+      api_key_ref: "unused"
+      base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
+      wire_api: responses
+
+security:
+  trusted_origins:
+{{- range .omnigent_origins }}
+  - {{ . }}
+{{- end }}
+
+server: http://127.0.0.1:{{ .services.omnigent.port }}
+
+tui:
+  theme: light

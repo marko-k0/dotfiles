@@ -1,0 +1,50 @@
+#!/bin/bash
+# Omnigent agent host: keeps the pinned uv tool installed.
+#
+# Deployed only on machines that opted in with chezmoi data `omnigent = true`.
+# The gate is the data key, not the presence of ~/.omnigent/config.yaml: on a
+# machine that opts out, the ignore rule stops managing the file but leaves an
+# earlier copy in place, so a file check alone would keep installing the tool.
+# (run_* hooks cannot be gated by .chezmoiignore: chezmoi runs them regardless
+# of ignore rules, so the gate is rendered here.)
+#
+# The agent's own runtime state (chat.db, artifacts/, daemons/, cache/) stays
+# unmanaged; only config.yaml and db_check.py are managed targets.
+{{ if not (and (hasKey . "omnigent") .omnigent) -}}
+echo "==> [omnigent] not enabled on this machine, skipping"
+exit 0
+{{ else -}}
+set -euo pipefail
+log()  { echo "==> [omnigent] $*"; }
+warn() { echo "WARNING: [omnigent] $*" >&2; }
+
+OMNIGENT_VERSION="{{ .services.omnigent.version }}"
+
+# mise shims are not on PATH in non-interactive shells, and uv is mise-managed.
+if [ -d "$HOME/.local/share/mise/shims" ]; then
+    PATH="$HOME/.local/share/mise/shims:$PATH"
+    export PATH
+fi
+if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: [omnigent] uv not found (run the mise hook first)" >&2
+    exit 1
+fi
+
+# `uv tool list` prints "omnigent v0.26.0", one line per tool.
+have="$(uv tool list 2>/dev/null | awk '$1 == "omnigent" { print $2 }')"
+if [ "$have" = "v${OMNIGENT_VERSION}" ]; then
+    log "omnigent ${OMNIGENT_VERSION} already installed"
+else
+    log "Installing omnigent ${OMNIGENT_VERSION} (uv tool)"
+    # --force: swapping an existing version in place is what a pin bump means.
+    uv tool install --force "omnigent==${OMNIGENT_VERSION}"
+fi
+
+if ! command -v omni >/dev/null 2>&1; then
+    warn "omni is not on PATH yet; open a new shell (uv tool bin dir)"
+fi
+
+# config.yaml is read at server start, so a config change needs a restart.
+# Nothing to reconcile automatically: the server is started by hand.
+log "up to date"
+{{ end -}}

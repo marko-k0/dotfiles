@@ -40,6 +40,7 @@ newer one. Everything else happens inside chezmoi:
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
 | `run_once_after_20_nvim_plugins.sh` | headless `Lazy! sync` |
+| `run_after_65_omnigent.sh.tmpl` | keeps the pinned omnigent uv tool installed (only where data `omnigent = true`) |
 | `run_once_after_30_claude.sh` | Claude Code |
 | `run_once_after_50_vpn.sh` | Tailscale + NordVPN (Raspbian only) |
 | `run_onchange_55_shell.sh` | fish as login shell |
@@ -226,8 +227,8 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 
 Some things belong on exactly one machine. Same rule as everywhere else in this
 repo: the files live in the source tree, and chezmoi data decides whether they
-are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
-only).
+are used. Three so far, all currently `ovh0` only: the WARP proxy, the local
+model gateway (litellm) and the omnigent agent host.
 
 ### WARP proxy
 
@@ -367,6 +368,97 @@ ignored), then `sudo systemctl disable --now litellm-gateway.service`,
 `sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
 (which also discards `db_password.txt`, so recreate the container if you keep
 it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
+
+### Omnigent agent host
+
+`omnigent` is the agent host behind the web UI and the ACP harnesses. Only
+`config.yaml` (and its `db_check.py` helper) is managed; `chat.db`, `artifacts/`,
+`daemons/` and `cache/` are runtime state and stay untouched.
+
+It is enabled per machine through chezmoi's `[data]` table, which lives in that
+machine's own `~/.config/chezmoi/chezmoi.toml` and is deliberately not in this
+repo: the host id names the machine and the origins name its tailnet URL.
+
+```toml
+[data]
+omnigent = true
+omnigent_host_name = "ovh0"
+omnigent_host_id = "0123456789abcdef0123456789abcdef"   # 32-char hex, one per machine
+omnigent_origins = ["http://localhost:6767", "http://127.0.0.1:6767", "https://ovh0.tale-bowfin.ts.net"]
+```
+
+The tailnet entry is the node's own name: `tailscale status --json` prints it as
+`Self.DNSName`, with a trailing dot to strip.
+
+`omnigent_host_id` is required on purpose: omnigent writes a generated identity
+into `config.yaml` when `host:` is missing, and a managed file that the app
+writes to shows up as permanent chezmoi drift. The provider refs carry a
+literal `"unused"` placeholder rather than a key: the local gateway
+authenticates nothing, and a non-empty placeholder is needed because omnigent
+parses an empty `api_key_ref` away and then reports that the family has no
+credential. Nothing secret is involved, and no environment variable has to be
+exported for the config to work. `omnigent_origins` also renders
+`OMNIGENT_WS_ALLOWED_ORIGINS` into the fish config, which is what the server's
+CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
+
+**Reaching it from the tailnet.** Two commands, both per machine:
+
+```bash
+omni server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
+tailscale serve --bg 6767          # once per node; tailscaled keeps it across restarts
+```
+
+The repository installs and enables `tailscaled`, but not the node login or the
+serve mapping, so a machine that has just applied this needs both. The serve
+proxy is what answers `https://<host>.<tailnet>.ts.net` on port 443, and the same
+origin has to be in `omnigent_origins`: the proxy alone is not enough, because
+the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
+listed there.
+
+Moving it to another machine means a new `omnigent_host_id` and that machine's
+hostname in `omnigent_origins`.
+
+Models: `.chezmoidata/software.yaml` holds one curated `model_allowlist` that
+the generated config applies to every harness, plus a `default_model` per
+harness. `claude-native` defaults to `OpenRouter/Claude-Sonnet-5.5`, the other
+three to `OpenRouter/GLM-5.3-Flash`. Every id is a group the committed gateway
+config serves: one OpenRouter group is left out (`Qwen3.8-Flash`, upstream 404),
+and the OpenRouter Claude trio depends on the gateway change that adds those
+groups. The list is
+load-bearing for `jcode`, whose ACP picker never queries a provider and treats
+fewer than two ids as "no choices". Four harnesses are configured (`jcode`,
+`pi`, `codex`, `claude`); any other harness has no binding and falls back to
+omnigent's own defaults.
+
+**SQLite.** `chat.db` is SQLite, and omnigent already sets, per connection,
+`journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=20000` and
+`foreign_keys=ON` (checked in `omnigent/db/utils.py`). That is the recommended
+baseline. `cache_size`, `temp_store` and `mmap_size` are **not** set and cannot
+be set from outside: they are per-connection PRAGMAs with no config or env knob,
+so tuning them needs an upstream change. What is available locally is data, not
+pragmas -- on this host nearly the whole file is `conversation_items` plus its
+FTS index, with zero free pages, so `VACUUM` reclaims nothing and retention is
+the only real lever.
+
+```bash
+~/.omnigent/db_check.py              # size, free pages, largest tables, backup files
+~/.omnigent/db_check.py --optimize   # refresh planner stats (safe while running)
+~/.omnigent/db_check.py --vacuum     # reclaim free pages (needs the server stopped)
+```
+
+**The process is not managed, and needs no unit.** `omni server --background`
+detaches itself (pid in `~/.omnigent/local_server.pid`, log under
+`~/.omnigent/logs/server/`), which is all a local install needs, and the config
+is read fresh per request, so a config change is a restart rather than a
+re-install. Where the host has to survive a reboot, upstream ships the unit
+itself: `omni host enable` writes
+`~/.config/systemd/user/omnigent-host.service` and `omni host disable` removes
+it, capturing the calling shell's environment into `Environment=` lines and
+recording the file in omnigent's own install ledger. That is why chezmoi renders
+no unit here: it would mean two owners of one file, and re-deriving an
+environment only the CLI knows how to build. Enable it once per machine, then
+`loginctl enable-linger "$USER"`, which omnigent does not set and a user unit
+needs to start without a login.
 
 ## What's included
 
@@ -846,6 +938,7 @@ dotfiles/
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
 │   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
+│   ├── run_after_65_omnigent.sh.tmpl # omnigent uv tool (data omnigent)
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
 ├── dot_tmux.conf                    # ~/.tmux.conf
@@ -862,6 +955,9 @@ dotfiles/
 │   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
 │                                    # assets installed into /etc by hooks)
 ├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
+├── private_dot_omnigent/            # ~/.omnigent (gated: data omnigent)
+│   ├── private_config.yaml.tmpl     #   config.yaml (identity + origins from data)
+│   └── executable_db_check.py       #   chat.db report / optimize / vacuum
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
 └── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,
