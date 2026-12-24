@@ -14,11 +14,12 @@
 #
 # What it can reach:
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
-#   - the toolchain, read-only (~/.local/bin, ~/.local/share/mise, ~/.gitconfig)
+#   - the toolchain, read-only, for each of ~/.local/bin, ~/.local/share/mise
+#     and ~/.gitconfig that exists
 #   - its own state, read-write (sessions, socket), separate from ~/.jcode
 #   - a host cache directory as ~/.cache, which it cannot rename
 #   - ~/.jcode/config.toml, read-only, for the providers and models you already
-#     configured (it holds the local gateway key, which is loopback-only)
+#     configured (provider keys in it are not passed through the environment)
 #   - /usr, /etc, /dev, /proc
 # Everything else in $HOME is an empty tmpfs: no ~/.ssh, no ~/.config/jcode env
 # files, no ~/.jcode history or account pool, no ~/.omnigent and no fish

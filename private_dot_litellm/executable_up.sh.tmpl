@@ -190,7 +190,8 @@ gather_keys() {
 
 # --- PostgreSQL -------------------------------------------------------------
 # Optional: without docker (or with the daemon down) the proxy still serves
-# model traffic, but virtual keys and spend logs have nowhere to go.
+# model traffic. What is missing is the database, so nothing records requests:
+# /spend/logs and /key/generate answer 500 instead of a table.
 # No `docker ps --format` here on purpose: this file is a chezmoi template, so
 # Go-template braces would be eaten before the shell sees them.
 # `container ls -q --filter` answers the same question without braces.
@@ -212,7 +213,7 @@ ensure_db_password() {
 ensure_postgres() {
     DATABASE_URL=""
     if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-        warn "docker unavailable: running without a database (virtual keys disabled)"
+        warn "docker unavailable: continuing without a database (no spend logging)"
         return 0
     fi
     ensure_db_password
