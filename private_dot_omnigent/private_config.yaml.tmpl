@@ -7,11 +7,11 @@
 # into this file when `host:` is absent, so host_id/host_name come from data:
 # a managed file must never need to be written by the app.
 #
-# The gateway key is read from $LITELLM_API_KEY instead of being a literal in a
-# repo-managed file: it is the machine's litellm master key
-# (~/.litellm/master_key.txt), or a virtual key once the gateway has a
-# database. Set it in ~/.config/fish/secrets.fish, which chezmoi ignores, e.g.
-#   set -gx LITELLM_API_KEY (cat ~/.litellm/master_key.txt)
+# The local gateway does not authenticate (see ~/.litellm/config.yaml), so the
+# provider refs carry a placeholder instead of a key. It must be non-empty:
+# omnigent parses an empty api_key_ref away and then complains that the family
+# has no credential at all. Nothing secret is involved, and no environment
+# variable has to exist for this file to work.
 
 cors:
   allow_credentials: true
@@ -52,16 +52,16 @@ providers:
   litellm:
     kind: key
     anthropic:
-      api_key_ref: env:LITELLM_API_KEY
+      api_key_ref: "unused"
       base_url: http://127.0.0.1:{{ .services.litellm.port }}
     openai:
-      api_key_ref: env:LITELLM_API_KEY
+      api_key_ref: "unused"
       base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
       wire_api: chat
   litellm-responses:
     kind: key
     openai:
-      api_key_ref: env:LITELLM_API_KEY
+      api_key_ref: "unused"
       base_url: http://127.0.0.1:{{ .services.litellm.port }}/v1
       wire_api: responses
 

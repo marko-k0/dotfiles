@@ -381,11 +381,12 @@ omnigent_origins = ["http://localhost:6767", "http://127.0.0.1:6767", "https://o
 
 `omnigent_host_id` is required on purpose: omnigent writes a generated identity
 into `config.yaml` when `host:` is missing, and a managed file that the app
-writes to shows up as permanent chezmoi drift. The gateway key is read from
-`$LITELLM_API_KEY` instead of being a literal in the repo: it is that machine's
-litellm master key (`~/.litellm/master_key.txt`), or a virtual key once the
-gateway has a database. Put it in `~/.config/fish/secrets.fish`, which chezmoi
-ignores: `set -gx LITELLM_API_KEY (cat ~/.litellm/master_key.txt)`. `omnigent_origins` also renders
+writes to shows up as permanent chezmoi drift. The provider refs carry a
+literal `"unused"` placeholder rather than a key: the local gateway
+authenticates nothing, and a non-empty placeholder is needed because omnigent
+parses an empty `api_key_ref` away and then reports that the family has no
+credential. Nothing secret is involved, and no environment variable has to be
+exported for the config to work. `omnigent_origins` also renders
 `OMNIGENT_WS_ALLOWED_ORIGINS` into the fish config, which is what the server's
 CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
 
