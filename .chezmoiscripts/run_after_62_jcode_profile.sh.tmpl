@@ -25,7 +25,11 @@ PORT="{{ .services.litellm.port }}"
 DEFAULT_MODEL="Near/GLM-5.3-Flash"
 
 mkdir -p "$HOME/.jcode"
-[ -e "$JCODE_CFG" ] || : > "$JCODE_CFG"
+# 0600 when this hook creates the file. Appends leave the mode alone; the
+# rewrite below preserves whatever mode the file already had.
+if [ ! -e "$JCODE_CFG" ]; then
+    (umask 077 && : > "$JCODE_CFG")
+fi
 
 if grep -q '^\[providers\.litellm\]' "$JCODE_CFG"; then
     log "litellm profile already in ${JCODE_CFG}, leaving it alone"
@@ -48,10 +52,14 @@ set_default_provider() {
     if grep -qE '^[[:space:]]*\[provider\][[:space:]]*$' "$cfg"; then
         # Insert into the table that already exists. Values before the next
         # header belong to it, so a following line cannot be displaced.
-        awk '{ print } /^[[:space:]]*\[provider\][[:space:]]*$/ && !done {
+        # umask 077 for the temp file plus chmod --reference: `mv` would
+        # otherwise publish it with the apply's umask, turning a 0600 config
+        # into 0644.
+        (umask 077 && awk '{ print } /^[[:space:]]*\[provider\][[:space:]]*$/ && !done {
                  print "default_provider = \"litellm\""
                  done = 1
-             }' "$cfg" > "$tmp" && mv "$tmp" "$cfg"
+             }' "$cfg" > "$tmp") || return 1
+        chmod --reference="$cfg" "$tmp" && mv "$tmp" "$cfg"
     else
         ensure_trailing_newline "$cfg"
         printf '[provider]\ndefault_provider = "litellm"\n' >> "$cfg"
