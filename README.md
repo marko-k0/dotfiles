@@ -392,6 +392,20 @@ CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
 
+Models: `.chezmoidata/software.yaml` holds one curated `model_allowlist` that
+the generated config applies to every harness, plus a `default_model` per
+harness. Near and DeepInfra ids stay in the list while those accounts carry no
+balance (they answer 402 until funded); the defaults point at OpenRouter, which
+serves today, and `claude-native` defaults to `OpenRouter/Claude-Sonnet-5.5`
+because that harness exists to drive Claude's tool loop. Every id is a group the
+committed gateway config serves: one OpenRouter group is left out
+(`Qwen3.8-Flash`, upstream 404), and the OpenRouter Claude trio depends on the
+gateway change that adds those groups. The list is
+load-bearing for `jcode`, whose ACP picker never queries a provider and treats
+fewer than two ids as "no choices". Four harnesses are configured (`jcode`,
+`pi`, `codex`, `claude`); any other harness has no binding and falls back to
+omnigent's own defaults.
+
 **SQLite.** `chat.db` is SQLite, and omnigent already sets, per connection,
 `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=20000` and
 `foreign_keys=ON` (checked in `omnigent/db/utils.py`). That is the recommended

@@ -42,7 +42,7 @@ inference:
     {{ printf "%q" $name }}:
       default_model: {{ $h.default_model }}
       model_allowlist:
-{{- range (default $svc.model_allowlist (index $h "allowlist")) }}
+{{- range $svc.model_allowlist }}
       - {{ . }}
 {{- end }}
       provider: {{ $h.provider }}

@@ -313,14 +313,24 @@ services:
     version: "0.26.0"
     port: 6767
 
-    # Allowlist shared by the harnesses that take the full set. A harness can
-    # override it with its own `allowlist:` (two do, below), which is what keeps
-    # the six near-identical 20-line lists out of the config file.
+    # Curated model list, applied to every harness. It is load-bearing for
+    # jcode, whose ACP picker never queries a provider and treats fewer than two
+    # ids as "no choices"; the native harnesses would otherwise fill their
+    # pickers from the gateway's live listing, which repeats each group under
+    # its spaced alias.
+    #
+    # Near and DeepInfra ids stay listed while those accounts have no balance
+    # (402 on use): listing them is what a top-up re-enables. The gateway as
+    # committed serves 25 groups; OpenRouter/Qwen3.8-Flash is the one left out,
+    # because upstream answers 404 "no endpoints" (checked by request, not by
+    # reading the config). The OpenRouter Claude 5.5 trio needs the gateway's
+    # matching groups, which land with the same change as this list.
     model_allowlist:
       - Near/GLM-5.3-Flash
       - Near/DeepSeek-V4.1-Flash
       - Near/Qwen3.6-35B-A3B
       - Near/GPT-5.6-Luna
+      - Near/GPT-6-Luna
       - Near/Claude-Sonnet-5
       - Near/Claude-Opus-5
       - Near/Grok-4.7
@@ -328,65 +338,34 @@ services:
       - DeepInfra/DeepSeek-V4.1-Flash
       - DeepInfra/DeepSeek-V4-Pro
       - DeepInfra/GLM-5.3-Flash
-      - OpenRouter/DeepSeek-V4.1-Flash
-      - OpenRouter/DeepSeek-V4-Flash
-      - OpenRouter/DeepSeek-V4-Pro
       - OpenRouter/GLM-5.3-Flash
       - OpenRouter/GLM-5.3
-      - OpenRouter/Qwen3.8-Flash
+      - OpenRouter/DeepSeek-V4-Flash
+      - OpenRouter/DeepSeek-V4.1-Flash
+      - OpenRouter/DeepSeek-V4-Pro
       - OpenRouter/Kimi-K2.6
       - OpenRouter/GPT-OSS-120B
       - OpenRouter/GPT-6-Luna
-      - Near/GPT-6-Luna
+      - OpenRouter/Claude-Haiku-5.5
+      - OpenRouter/Claude-Sonnet-5.5
+      - OpenRouter/Claude-Opus-5.5
 
-    # Harness name -> provider, default model, optional allowlist override.
+    # Handled harness name -> provider and default model. Keep this to the ones
+    # actually used; anything else inherits the defaults above or nothing.
+    # Defaults point at OpenRouter because Near and DeepInfra cannot serve until
+    # those accounts are funded; claude-native gets a real Claude model there,
+    # and once Near is topped up its GLM and Claude groups are the natural
+    # defaults for the rest.
     harnesses:
       jcode:
         provider: litellm
-        default_model: Near/GLM-5.3-Flash
+        default_model: OpenRouter/GLM-5.3-Flash
       pi-native:
         provider: litellm
-        default_model: Near/GLM-5.3-Flash
+        default_model: OpenRouter/GLM-5.3-Flash
       codex-native:
         provider: litellm-responses
-        default_model: Near/GLM-5.3-Flash
-        allowlist:
-          - Near/GLM-5.3-Flash
-          - Near/DeepSeek-V4.1-Flash
-          - Near/Qwen3.6-35B-A3B
-          - Near/Grok-4.7
-          - Near/Kimi-K2.6
-          - DeepInfra/DeepSeek-V4.1-Flash
-          - DeepInfra/DeepSeek-V4-Pro
-          - DeepInfra/GLM-5.3-Flash
-          - OpenRouter/DeepSeek-V4.1-Flash
-          - OpenRouter/DeepSeek-V4-Flash
-          - OpenRouter/DeepSeek-V4-Pro
-          - OpenRouter/GLM-5.3-Flash
-          - OpenRouter/GLM-5.3
-          - OpenRouter/Qwen3.8-Flash
-          - OpenRouter/Kimi-K2.6
-          - OpenRouter/GPT-OSS-120B
-          - OpenRouter/GPT-6-Luna
-          - Near/GPT-6-Luna
+        default_model: OpenRouter/GLM-5.3-Flash
       claude-native:
         provider: litellm
-        default_model: Near/Claude-Sonnet-5
-        allowlist:
-          - Near/Claude-Sonnet-5
-          - Near/Claude-Opus-5
-          - Near/GLM-5.3-Flash
-          - Near/DeepSeek-V4.1-Flash
-          - DeepInfra/DeepSeek-V4.1-Flash
-          - DeepInfra/DeepSeek-V4-Pro
-          - DeepInfra/GLM-5.3-Flash
-          - OpenRouter/DeepSeek-V4.1-Flash
-          - OpenRouter/DeepSeek-V4-Flash
-          - OpenRouter/DeepSeek-V4-Pro
-          - OpenRouter/GLM-5.3-Flash
-          - OpenRouter/GLM-5.3
-          - OpenRouter/Qwen3.8-Flash
-          - OpenRouter/Kimi-K2.6
-          - OpenRouter/GPT-OSS-120B
-          - OpenRouter/GPT-6-Luna
-          - Near/GPT-6-Luna
+        default_model: OpenRouter/Claude-Sonnet-5.5
