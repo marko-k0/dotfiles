@@ -394,13 +394,11 @@ hostname in `omnigent_origins`.
 
 Models: `.chezmoidata/software.yaml` holds one curated `model_allowlist` that
 the generated config applies to every harness, plus a `default_model` per
-harness. Near and DeepInfra ids stay in the list while those accounts carry no
-balance (they answer 402 until funded); the defaults point at OpenRouter, which
-serves today, and `claude-native` defaults to `OpenRouter/Claude-Sonnet-5.5`
-because that harness exists to drive Claude's tool loop. Every id is a group the
-committed gateway config serves: one OpenRouter group is left out
-(`Qwen3.8-Flash`, upstream 404), and the OpenRouter Claude trio depends on the
-gateway change that adds those groups. The list is
+harness. `claude-native` defaults to `OpenRouter/Claude-Sonnet-5.5`, the other
+three to `OpenRouter/GLM-5.3-Flash`. Every id is a group the committed gateway
+config serves: one OpenRouter group is left out (`Qwen3.8-Flash`, upstream 404),
+and the OpenRouter Claude trio depends on the gateway change that adds those
+groups. The list is
 load-bearing for `jcode`, whose ACP picker never queries a provider and treats
 fewer than two ids as "no choices". Four harnesses are configured (`jcode`,
 `pi`, `codex`, `claude`); any other harness has no binding and falls back to

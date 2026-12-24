@@ -317,14 +317,9 @@ services:
     # jcode, whose ACP picker never queries a provider and treats fewer than two
     # ids as "no choices"; the native harnesses would otherwise fill their
     # pickers from the gateway's live listing, which repeats each group under
-    # its spaced alias.
-    #
-    # Near and DeepInfra ids stay listed while those accounts have no balance
-    # (402 on use): listing them is what a top-up re-enables. The gateway as
-    # committed serves 25 groups; OpenRouter/Qwen3.8-Flash is the one left out,
-    # because upstream answers 404 "no endpoints" (checked by request, not by
-    # reading the config). The OpenRouter Claude 5.5 trio needs the gateway's
-    # matching groups, which land with the same change as this list.
+    # its spaced alias. OpenRouter/Qwen3.8-Flash is left out on purpose: the
+    # group exists in the gateway but upstream answers 404 "no endpoints"
+    # (checked by request, not by reading the config).
     model_allowlist:
       - Near/GLM-5.3-Flash
       - Near/DeepSeek-V4.1-Flash
@@ -352,10 +347,6 @@ services:
 
     # Handled harness name -> provider and default model. Keep this to the ones
     # actually used; anything else inherits the defaults above or nothing.
-    # Defaults point at OpenRouter because Near and DeepInfra cannot serve until
-    # those accounts are funded; claude-native gets a real Claude model there,
-    # and once Near is topped up its GLM and Claude groups are the natural
-    # defaults for the rest.
     harnesses:
       jcode:
         provider: litellm
