@@ -375,6 +375,10 @@ it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
 `config.yaml` (and its `db_check.py` helper) is managed; `chat.db`, `artifacts/`,
 `daemons/` and `cache/` are runtime state and stay untouched.
 
+It is enabled per machine through chezmoi's `[data]` table, which lives in that
+machine's own `~/.config/chezmoi/chezmoi.toml` and is deliberately not in this
+repo: the host id names the machine and the origins name its tailnet URL.
+
 ```toml
 [data]
 omnigent = true
@@ -382,6 +386,9 @@ omnigent_host_name = "ovh0"
 omnigent_host_id = "0123456789abcdef0123456789abcdef"   # 32-char hex, one per machine
 omnigent_origins = ["http://localhost:6767", "http://127.0.0.1:6767", "https://ovh0.tale-bowfin.ts.net"]
 ```
+
+The tailnet entry is the node's own name: `tailscale status --json` prints it as
+`Self.DNSName`, with a trailing dot to strip.
 
 `omnigent_host_id` is required on purpose: omnigent writes a generated identity
 into `config.yaml` when `host:` is missing, and a managed file that the app
@@ -393,6 +400,20 @@ credential. Nothing secret is involved, and no environment variable has to be
 exported for the config to work. `omnigent_origins` also renders
 `OMNIGENT_WS_ALLOWED_ORIGINS` into the fish config, which is what the server's
 CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
+
+**Reaching it from the tailnet.** Two commands, both per machine:
+
+```bash
+omni server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
+tailscale serve --bg 6767          # once per node; tailscaled keeps it across restarts
+```
+
+The repository installs and enables `tailscaled`, but not the node login or the
+serve mapping, so a machine that has just applied this needs both. The serve
+proxy is what answers `https://<host>.<tailnet>.ts.net` on port 443, and the same
+origin has to be in `omnigent_origins`: the proxy alone is not enough, because
+the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
+listed there.
 
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
