@@ -44,33 +44,77 @@ ensure_trailing_newline() {
     [ -z "$(tail -c 1 "$1")" ] || printf '\n' >> "$1"
 }
 
+# TOML normalizes a table header a reader accepts but a plain string compare
+# does not: `[features] # note`, `[ features ]`, `["features"]`. Comparing raw
+# text missed those and appended a second table with the same name, which is
+# invalid TOML. This strips a trailing comment (outside quotes), all whitespace
+# and the quotes, then compares, so [[features]] still does not match [features].
+TOML_HEADER_AWK='
+function strip_comment(s,   out, i, c, q, n) {
+    out = ""; q = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (q != "") { if (c == q) q = "" }
+        else if (c == "\"" || c == "\047") q = c
+        else if (c == "#") return out
+        out = out c
+    }
+    return out
+}
+function normalize(s,   t) {
+    t = strip_comment(s)
+    gsub(/[[:space:]]/, "", t)
+    gsub(/\047/, "", t)
+    gsub(/"/, "", t)
+    return t
+}
+'
+
+has_table_header() {
+    awk -v hdr="[$2]" "$TOML_HEADER_AWK"'
+        normalize($0) == hdr { found = 1; exit }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
+has_array_header() {
+    awk -v hdr="[[$2]]" "$TOML_HEADER_AWK"'
+        normalize($0) == hdr { found = 1; exit }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
 # set_table_key <cfg> <table> <key> <value>
 # Sets key = value inside an existing table, or appends the table. Returns
-# without touching the file when the key is already set, which keeps this
-# add-only. The table match compares the trimmed line to the header rather than
-# building a regex, so the brackets need no escaping.
+# without touching the file when the key is already there in any shape the
+# reader would honour, which keeps this add-only.
 set_table_key() {
     local cfg="$1" table="$2" key="$3" value="$4" tmp="$1.chezmoi-tmp"
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
         return 0
     fi
-    if awk -v hdr="[${table}]" '
-           { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
-           line == hdr { found = 1; exit }
-           END { exit found ? 0 : 1 }
-       ' "$cfg"; then
+    # Dotted key or inline table: the value may already be set without a header.
+    if grep -qE "^[[:space:]]*\"?${table}\"?[[:space:]]*\.[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
+        return 0
+    fi
+    if grep -qE "^[[:space:]]*\"?${table}\"?[[:space:]]*=[[:space:]]*\{" "$cfg"; then
+        return 0
+    fi
+    # An array of tables cannot hold this key, and adding a plain table with the
+    # same name would conflict with it.
+    if has_array_header "$cfg" "$table"; then
+        return 0
+    fi
+    if has_table_header "$cfg" "$table"; then
         # Insert right after the header line: a key must sit before the next
         # header to belong to this table.
-        (umask 077 && awk -v hdr="[${table}]" -v key="$key" -v value="$value" '
+        (umask 077 && awk -v hdr="[$table]" -v key="$key" -v value="$value" "$TOML_HEADER_AWK"'
             {
                 print
-                if (!done) {
-                    line = $0
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-                    if (line == hdr) {
-                        printf "%s = %s\n", key, value
-                        done = 1
-                    }
+                if (!done && normalize($0) == hdr) {
+                    printf "%s = %s\n", key, value
+                    done = 1
                 }
             }' "$cfg" > "$tmp") || return 1
         chmod --reference="$cfg" "$tmp" && mv "$tmp" "$cfg"

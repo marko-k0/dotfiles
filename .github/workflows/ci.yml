@@ -113,6 +113,53 @@ jobs:
           # the command it wraps, it does not put the tool on PATH for later
           # steps.
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/rendered/*.sh
+      - name: "jcode profile hook: every file shape stays valid TOML"
+        # The hook edits a file jcode owns. A shape it fails to recognise used
+        # to get a second copy of the table, which is invalid TOML, so each of
+        # these cases asserts the result parses and that a table appears once.
+        run: |
+          set -euo pipefail
+          hook=/tmp/rendered/run_after_62_jcode_profile.sh
+          work=/tmp/jcode-shapes
+          rm -rf "$work"
+          mkdir -p "$work"
+          validator='import sys, tomllib
+          path, name, expect = sys.argv[1:4]
+          raw = open(path, "rb").read().decode()
+          data = tomllib.loads(raw)
+          feat = data.get("features") or {}
+          if expect == "inserted":
+              assert feat.get("check_updates") is False, (name, "check_updates", feat)
+              headers = [l for l in raw.splitlines()
+                         if l.lstrip().startswith("[") and "features" in l]
+              assert len(headers) == 1, (name, "headers", headers)
+          print("ok", name)'
+          run_case() {
+            name="$1"; body="$2"; expect="$3"
+            home="$work/$name"
+            mkdir -p "$home/.litellm" "$home/.jcode"
+            : > "$home/.litellm/config.yaml"
+            printf "%s" "$body" > "$home/.jcode/config.toml"
+            HOME="$home" bash "$hook" > /dev/null
+            python3 -c "$validator" "$home/.jcode/config.toml" "$name" "$expect"
+          }
+          # A trailing comment, spaces inside the brackets and a quoted key are
+          # all the same table; a dotted key and an array of tables already own
+          # the name, so the file is left alone.
+          run_case header-comment "[features] # preferences
+          some_flag = true
+          " inserted
+          run_case header-spaces "[ features ]
+          align = \"left\"
+          " inserted
+          run_case header-quoted "[\"features\"]
+          align = \"left\"
+          " inserted
+          run_case dotted-key "features.check_updates = true
+          " untouched
+          run_case array-of-tables "[[features]]
+          name = \"x\"
+          " untouched
       - name: "Machine-gated hook: WARP proxy"
         # The default render above exercises the disabled branch (no chezmoi
         # data). Render the enabled branch too, so a change to the data key or
