@@ -32,18 +32,37 @@ if grep -q '^\[providers\.litellm\]' "$JCODE_CFG"; then
     exit 0
 fi
 
-# Decided before the redirect: reading a file while appending to it is a lint
-# finding (SC2094) and a real hazard if the two ever interleave.
-need_default=0
-if ! grep -qE '^[[:space:]]*default_provider[[:space:]]*=' "$JCODE_CFG"; then
-    need_default=1
-fi
+# Appending a table header to a file whose last line has no newline would join
+# the two, and a second [provider] header would make the file invalid TOML.
+# Both are checked here rather than trusting the shape of a file jcode owns.
+ensure_trailing_newline() {
+    [ -s "$1" ] || return 0
+    [ -z "$(tail -c 1 "$1")" ] || printf '\n' >> "$1"
+}
+
+set_default_provider() {
+    local cfg="$1" tmp="$1.chezmoi-tmp"
+    if grep -qE '^[[:space:]]*default_provider[[:space:]]*=' "$cfg"; then
+        return 0
+    fi
+    if grep -qE '^[[:space:]]*\[provider\][[:space:]]*$' "$cfg"; then
+        # Insert into the table that already exists. Values before the next
+        # header belong to it, so a following line cannot be displaced.
+        awk '{ print } /^[[:space:]]*\[provider\][[:space:]]*$/ && !done {
+                 print "default_provider = \"litellm\""
+                 done = 1
+             }' "$cfg" > "$tmp" && mv "$tmp" "$cfg"
+    else
+        ensure_trailing_newline "$cfg"
+        printf '[provider]\ndefault_provider = "litellm"\n' >> "$cfg"
+    fi
+}
+
+set_default_provider "$JCODE_CFG"
+ensure_trailing_newline "$JCODE_CFG"
 
 {
-    if [ "$need_default" -eq 1 ]; then
-        printf '[provider]\ndefault_provider = "litellm"\n\n'
-    fi
-    printf '[providers.litellm]\n'
+    printf '\n[providers.litellm]\n'
     printf 'type = "openai-compatible"\n'
     printf 'base_url = "http://127.0.0.1:%s/v1"\n' "$PORT"
     printf 'api_key = ""\n'

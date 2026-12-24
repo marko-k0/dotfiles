@@ -141,10 +141,14 @@ prepare_state() {
     # there), so a later launch must not trust the shape it finds: a symlink at
     # one of these paths would make bwrap bind whatever it points at. That is
     # how a session could hand the next one the real $HOME as ~/.cache.
-    local d
-    for d in "$STATE" "$JHOME" "$RUN" "$CACHE"; do
-        if [ -L "$d" ]; then
-            die "$d is a symlink; remove it and retry (a sandboxed session can replace these paths)"
+    local p
+    # $JHOME/config.toml is included on purpose: it is created below with a
+    # redirect, and a dangling symlink there would make the host-side shell
+    # create the link target outside the workspace instead. -L catches dangling
+    # links, which -e does not.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml"; do
+        if [ -L "$p" ]; then
+            die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
     done
     mkdir -p "$JHOME" "$RUN" "$CACHE"
@@ -152,7 +156,9 @@ prepare_state() {
     # Placeholder only: the host's config.toml, when there is one, is
     # bind-mounted over it read-only, so nothing inside can rewrite provider
     # settings. Without a host config the sandbox still starts, providerless.
-    [ -e "$JHOME/config.toml" ] || : > "$JHOME/config.toml"
+    if [ ! -e "$JHOME/config.toml" ] && [ ! -L "$JHOME/config.toml" ]; then
+        (umask 077 && : > "$JHOME/config.toml")
+    fi
 }
 
 if [ "${1:-}" = "--status" ]; then
