@@ -360,6 +360,23 @@ jobs:
             echo "ERROR: a literal key is in the litellm config" >&2; exit 1
           fi
 
+          # The jcode profile hook names a default model, and that name has to
+          # be a group this config serves: it is the first thing a fresh machine
+          # runs, so a stale group there looks like a broken install.
+          render .chezmoiscripts/run_after_62_jcode_profile.sh.tmpl \
+            /tmp/jcode-hook.sh
+          jcode_default="$(sed -n 's/^DEFAULT_MODEL="\(.*\)"$/\1/p' /tmp/jcode-hook.sh)"
+          if [ -z "$jcode_default" ]; then
+            echo "ERROR: jcode hook sets no DEFAULT_MODEL" >&2; exit 1
+          fi
+          grep -qxF "$jcode_default" <<< "$models" || {
+            echo "ERROR: jcode default model ${jcode_default} is not a gateway group" >&2
+            exit 1; }
+          for pair in 'features check_updates false' 'api_key = ""'; do
+            grep -qF "$pair" /tmp/jcode-hook.sh || {
+              echo "ERROR: jcode hook is missing: ${pair}" >&2; exit 1; }
+          done
+
           # The unit, rendered in both data states: the proxy is the tracked
           # process (not a oneshot wrapper), and the keeper gate only exists
           # when the machine actually has the keeper (`bws = true`).

@@ -436,7 +436,7 @@ Mount list, which is the whole policy:
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
-| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
@@ -477,27 +477,27 @@ that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
 ## The local gateway profile
 
 Where the litellm gateway exists (`litellm = true` makes `~/.litellm/config.yaml`
-appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` writes a
-`[providers.litellm]` block into `~/.jcode/config.toml` when there is none yet,
-and never touches the file otherwise: jcode rewrites that file on its own
-(model choice, update checks, hotkeys), so it is owned by jcode, not chezmoi.
+appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` adds what is
+missing to `~/.jcode/config.toml` and leaves everything else alone: jcode
+rewrites that file on its own (model choice, update checks, hotkeys), so it is
+owned by jcode, not chezmoi. The two keys it may add are the
+`[providers.litellm]` block and `[features] check_updates`, each skipped when the
+file already has them.
 
 The gateway does not authenticate, so `api_key` is an empty string. jcode
 refuses a provider with no key field at all, but accepts an empty one, which
-keeps every secret out of a file chezmoi or a fork might read. Only the default
+keeps every secret out of a file chezmoi or a fork might read. The default group
+is `OpenRouter/GLM-5.3-Flash`, because Near and DeepInfra answer 402 when their
+balance is empty and a fresh machine would otherwise look broken. Only that
 group is listed; pick the rest from the gateway with `/model`, or refresh the
 catalog with `/model refresh`.
 
 The pin only holds if jcode does not replace itself: release builds default to
-`--auto-update` on startup, which would overwrite the pinned binary. Turn that
-off once in jcode's own config (jcode rewrites that file, so chezmoi does not
-manage it):
-
-```toml
-# ~/.jcode/config.toml
-[features]
-check_updates = false
-```
+`--auto-update` on startup, which would overwrite the pinned binary. The apply
+hook sets `[features] check_updates = false` in `~/.jcode/config.toml` for that
+reason, add-only: if you set the key yourself, your value stays. Re-enable it
+there if you want `jcode update` to work on a machine where the pin does not
+matter.
 
 To bump jcode, change the version in `.chezmoidata/software.yaml`, run
 `./lock.sh`, and `chezmoi apply`. If a machine still has the old
