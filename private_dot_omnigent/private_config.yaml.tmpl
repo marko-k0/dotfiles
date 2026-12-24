@@ -19,17 +19,18 @@
 # the bwrap wrapper this repo already ships, which keeps one policy instead of
 # nesting a second sandbox inside omnigent's. It refuses a session whose
 # workspace is outside ~/Dev (JCODE_SANDBOX_WORKSPACE changes that).
+#
+# The name is `Jcode`, not a sandbox-flavoured variant, on purpose: a configured
+# agent whose slug matches a builtin ACP row shadows that row, so the picker
+# shows one jcode entry and it is this one. Any other name (say "Jcode
+# (sandbox)") slugs to something distinct and leaves the builtin, unsandboxed
+# `jcode acp` row next to it. No `env_passthrough`: the builtin row declares
+# none either (jcode reads ~/.jcode/config.toml, which points at the keyless
+# gateway), and the wrapper clears the environment for the sandboxed child.
 acp:
   agents:
   - command: jcode-sandbox acp --provider-profile litellm
-    # A custom ACP agent gets no vendor variable family, so anything the sandbox
-    # would otherwise strip has to be named. The gateway needs none of these; the
-    # harness may.
-    env_passthrough:
-    - DEEPINFRA_API_KEY
-    - NEARAI_API_KEY
-    - OPENAI_API_KEY
-    name: Jcode (litellm)
+    name: Jcode
 
 cors:
   allow_credentials: true

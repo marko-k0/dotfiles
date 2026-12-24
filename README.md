@@ -415,6 +415,14 @@ origin has to be in `omnigent_origins`: the proxy alone is not enough, because
 the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
 listed there.
 
+The guard that answers `403 ... requires a trusted Origin header` reads
+`OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
+config-file key for it. `config.fish` exports it from the same
+`omnigent_origins` list, so a server started from a fish shell is covered and
+`omni server stop && omni server --background` is enough. A server started from
+anything else (nohup, cron, a non-interactive ssh) needs the variable passed
+explicitly, or started from fish.
+
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
 
@@ -473,6 +481,14 @@ already maintains contains the whole jcode process tree and the workspace stays
 the only writable place. A session must have its workspace under `~/Dev`
 (`JCODE_SANDBOX_WORKSPACE` moves that root), because the wrapper refuses to
 start elsewhere.
+
+The entry is named `Jcode` for a reason. omnigent ships a builtin `jcode` ACP row
+whose command is fixed to `jcode acp` and whose generated bundle hardcodes
+`sandbox.type: none`, so the builtin cannot be confined. A configured agent
+whose slug matches a builtin row shadows it, which is what makes this the *only*
+jcode entry in the picker: same name, same agent id, sandboxed command. A
+sandbox-flavoured name such as `Jcode (sandbox)` slugs to `jcode-sandbox`, does
+not shadow, and leaves the unconfined builtin next to it.
 
 **Native harnesses.** `~/.omnigent/agents/{claude,codex,pi}-sandbox/config.yaml`
 ship `os_env.sandbox` with `linux_bwrap`. They are registered by the server
