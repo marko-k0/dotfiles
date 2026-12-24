@@ -268,13 +268,6 @@ jobs:
               echo "ERROR: a gateway master key is back in ${f}" >&2; exit 1
             fi
           done
-          if grep -qE '^  master_key:' /tmp/litellm-config.yaml; then
-            echo "ERROR: litellm config sets a master key again" >&2; exit 1
-          fi
-          grep -qF 'dangerously_permit_weak_or_unset_master_key: true' \
-            /tmp/litellm-config.yaml || {
-            echo "ERROR: litellm cannot boot keyless without the permit flag" >&2
-            exit 1; }
           # Secret ids are per-machine chezmoi data, never repo content: a fork
           # must not inherit ids it cannot read, and a committed id is dead
           # weight for anyone else.
@@ -345,9 +338,14 @@ jobs:
             grep -qxF "$name" <<< "$models" || {
               echo "ERROR: litellm config lost the model group ${name}" >&2; exit 1; }
           done
-          grep -qx '  master_key: os.environ/LITELLM_MASTER_KEY' \
+          # No master key at all: the proxy authenticates nothing, and the
+          # permit flag is what lets litellm boot in that state.
+          if grep -qE '^  master_key:' /tmp/litellm-config.yaml; then
+            echo "ERROR: litellm config sets a master key again" >&2; exit 1
+          fi
+          grep -qx '  dangerously_permit_weak_or_unset_master_key: true' \
             /tmp/litellm-config.yaml || {
-            echo "ERROR: litellm master_key must come from the environment" >&2
+            echo "ERROR: litellm cannot boot keyless without the permit flag" >&2
             exit 1
           }
           # Alias targets (right-hand side) must be real groups.
