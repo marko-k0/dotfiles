@@ -381,11 +381,12 @@ litellm_settings:
   request_timeout: 600
 
 general_settings:
-  # Local-only key, read from the environment: up.sh exports it after reading
-  # ~/.litellm/master_key.txt, which the chezmoi hook generates once per
-  # machine. Nothing secret lives in this repo.
-  master_key: os.environ/LITELLM_MASTER_KEY
-  # The proxy refuses short master keys unless this is set, and the key may
-  # legitimately be a short local one: the listener is 127.0.0.1 only, and the
-  # keys clients actually use are the virtual keys in Postgres.
+  # No master key on purpose: the proxy authenticates nothing and accepts any
+  # credential, which lets clients point at it without holding a secret. The
+  # listener is 127.0.0.1 only, so that trade is loopback-scoped. Side effects:
+  # /key/generate and /spend/logs answer without credentials, spend rows are
+  # attributed to `litellm_proxy_master_key`, and the admin route set is
+  # reachable by any local process.
+  #
+  # litellm refuses to boot without this flag when no master key is set.
   dangerously_permit_weak_or_unset_master_key: true
