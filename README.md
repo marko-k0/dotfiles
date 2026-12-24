@@ -297,8 +297,8 @@ the apply warns when the map is missing while `bws = true`.
 The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
 builds `~/.litellm/.venv` from the pinned
 `litellm[proxy,extra-proxy]` version in `software.yaml`, generates
-`~/.litellm/master_key.txt` and `~/.litellm/db_password.txt` once (`0600`
-each), and reconciles `litellm-gateway.service`. Installing the system unit
+`~/.litellm/db_password.txt` once (`0600`), and reconciles
+`litellm-gateway.service`. Installing the system unit
 needs sudo (membership of the `sudo` group or a NOPASSWD rule); without it the
 hook prints one line and leaves the rest of the apply intact.
 
@@ -307,7 +307,7 @@ The unit is a SYSTEM unit (runs as your login user, installed into
 `Type=simple`, `Restart=on-failure`, so a crash is restarted instead of
 silently taking the gateway down. `ExecStartPre=up.sh --prepare` does the
 one-off work on every start: starts PostgreSQL in the `litellm-db` container
-on `127.0.0.1:5433` (virtual keys, spend logs), fetches the upstream keys, and
+on `127.0.0.1:5433` (spend logs), fetches the upstream keys, and
 writes the proxy environment (`0600`, tmpfs) to the unit's
 `RuntimeDirectory`; systemd then execs the proxy with exactly that
 environment.
@@ -346,16 +346,20 @@ Without a keeper token `up.sh` still accepts an env file (`$LITELLM_ENV_FILE`,
 keep hand-editing `~/.omnigent/env` as before. (`NEARAI_API_KEY` and
 `OPENAI_API_KEY` are the same Near AI Cloud key.)
 
-Clients authenticate with `~/.litellm/vkey.txt`, the virtual key already in
-use, or with the master key from `master_key.txt`.
+The proxy does not authenticate: `config.yaml` sets no master key, so clients
+send no credential at all (jcode and omnigent use a fixed placeholder). That is
+only acceptable because the listener is `127.0.0.1`, and it costs three things:
+`/key/generate` and `/spend/logs` answer any local process without credentials,
+and spend rows are attributed to `litellm_proxy_master_key` rather than to a
+per-client key. Tag requests with `user` to keep them apart; litellm records it
+in the spend log's `end_user` column.
 
 Check it:
 
 ```bash
 systemctl status litellm-gateway.service
 sudo journalctl -u litellm-gateway.service -n 30
-curl -s -H "Authorization: Bearer $(cat ~/.litellm/vkey.txt)" \
-  http://127.0.0.1:4000/v1/models | head -20
+curl -s http://127.0.0.1:4000/v1/models | head -20
 ```
 
 Disable: set `litellm = false`, apply (the config and unit asset become
@@ -941,6 +945,26 @@ silently.
 The keeper and the services that depend on it install **system** units, so the
 hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
 the hook prints one actionable line and the rest of the apply still lands.
+
+The CLI has no region detection: it talks to the US hosts by default, and
+`BWS_SERVER_URL` points **both** api and identity at one host, which cannot
+express the EU cloud (`identity.bitwarden.eu` vs `api.bitwarden.eu`). chezmoi
+therefore manages `~/.config/bws/config` (only on machines with `bws = true`):
+
+```toml
+[data]
+bws_server_api = "https://api.bitwarden.eu"          # EU cloud
+bws_server_identity = "https://identity.bitwarden.eu"
+```
+
+Unset means the US defaults. Do not run `bws config …` by hand on a managed
+machine: the next apply overwrites it.
+
+`bws` also keeps per-token profiles: with a token in the environment it looks
+up a profile named after the token's access-token id, and only falls back to
+`default` when that profile is absent. Because this file is managed, only
+`default` ever exists. A manual `bws config …` that adds a token-named profile
+is reverted by the next apply.
 
 Service secrets (provider API keys for the local gateway and credential proxy)
 never live in a file at rest. The machine holds the Bitwarden SM **machine
