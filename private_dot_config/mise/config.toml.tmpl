@@ -13,7 +13,12 @@
 {{- $asset := index $spec "asset_pattern" }}
 {{- $profile := index $spec "profile" }}
 {{- $components := index $spec "components" }}
-{{ printf "%q" $name }} = { version = {{ printf "%q" $version }}{{ with $checksum }}, checksum = {{ printf "%q" . }}{{ end }}{{ with $size }}, size = {{ . }}{{ end }}{{ with $asset }}, asset_pattern = {{ printf "%q" . }}{{ end }}{{ with $profile }}, profile = {{ printf "%q" . }}{{ end }}{{ with $components }}, components = [{{ range $i, $c := . }}{{ if $i }}, {{ end }}{{ printf "%q" $c }}{{ end }}]{{ end }} }
+{{- /* http backend: url templates stay verbatim for mise to render */ -}}
+{{- $url := index $spec "url" }}
+{{- $checksum_url := index $spec "checksum_url" }}
+{{- $rename_exe := index $spec "rename_exe" }}
+{{- $filter_bins := index $spec "filter_bins" }}
+{{ printf "%q" $name }} = { version = {{ printf "%q" $version }}{{ with $checksum }}, checksum = {{ printf "%q" . }}{{ end }}{{ with $url }}, url = {{ printf "%q" . }}{{ end }}{{ with $checksum_url }}, checksum_url = {{ printf "%q" . }}{{ end }}{{ with $rename_exe }}, rename_exe = {{ printf "%q" . }}{{ end }}{{ with $filter_bins }}, filter_bins = [{{ range $i, $b := . }}{{ if $i }}, {{ end }}{{ printf "%q" $b }}{{ end }}]{{ end }}{{ with $size }}, size = {{ . }}{{ end }}{{ with $asset }}, asset_pattern = {{ printf "%q" . }}{{ end }}{{ with $profile }}, profile = {{ printf "%q" . }}{{ end }}{{ with $components }}, components = [{{ range $i, $c := . }}{{ if $i }}, {{ end }}{{ printf "%q" $c }}{{ end }}]{{ end }} }
 {{- else }}
 {{ printf "%q" $name }} = {{ printf "%q" $spec }}
 {{- end }}

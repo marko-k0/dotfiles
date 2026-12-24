@@ -412,11 +412,18 @@ it. Sandboxing only one of those would confine the UI and leave tool execution
 on the host, so every entry point goes through the wrapper and the daemon is a
 child of the sandboxed process.
 
+In fish, `jcode` itself is the sandboxed form (see
+`private_fish/functions/jcode.fish`), because the daemon is spawned by whichever
+client starts first: a single un-sandboxed `jcode` would leave every later
+session attached to a host daemon. Host-level work is the explicit exception.
+
 ```bash
-jcode-sandbox                     # interactive, from anywhere under ~/Dev
-jcode-sandbox run "..."           # one-shot
-jcode-sandbox acp ...             # ACP adapter, e.g. for omnigent
+jcode                             # interactive, sandboxed, from under ~/Dev
+jcode run "..."                   # one-shot, sandboxed
+jcode acp ...                     # ACP adapter, e.g. for omnigent
 jcode-sandbox --status            # what the sandbox can see
+JCODE_HOST=1 jcode ...            # host: dotfiles, systemd, package work
+JCODE_HOST=1 jcode update         # updates only work outside the sandbox
 ```
 
 Mount list, which is the whole policy:
@@ -450,18 +457,31 @@ the model gateway), so it is write, read and environment containment, not egress
 control. It shares the host kernel, so it is not a boundary against a kernel
 exploit.
 
-jcode itself is not managed here, and deliberately not in `mise.tools`: the
-release tarball's binary is `jcode-linux-x86_64.bin`, so a mise pin installs
-shims named `jcode-linux-x86_64` and `jcode-linux-x86_64.bin` and never a
-`jcode` command, which breaks the CLI name and the harness omnigent runs. It
-comes from its own installer and self-updates:
+jcode is pinned in `software.yaml` like every other tool, but through the
+`http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
+large `.bin`, and mise's `github` backend makes shims from archive member names,
+so it can never produce a `jcode` command. `rename_exe = "jcode"` renames the
+launcher (it finds its `.bin` through its own resolved path), `filter_bins` keeps
+that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
+`./lock.sh` records a digest per platform.
 
-```bash
-curl -fsSL https://jcode.sh/install | bash     # ~/.local/bin/jcode
-jcode update                                   # the version is not pinned
+The pin only holds if jcode does not replace itself: release builds default to
+`--auto-update` on startup, which would overwrite the pinned binary. Turn that
+off once in jcode's own config (jcode rewrites that file, so chezmoi does not
+manage it):
+
+```toml
+# ~/.jcode/config.toml
+[features]
+check_updates = false
 ```
 
-The wrapper passes `--no-update`, so an update never runs from inside the
+To bump jcode, change the version in `.chezmoidata/software.yaml`, run
+`./lock.sh`, and `chezmoi apply`. If a machine still has the old
+`curl | bash` install in `~/.local/bin/jcode`, delete it so the mise shim is the
+only `jcode`.
+
+The wrapper passes `--no-update` as well, so nothing updates from inside the
 sandbox, where the install tree is read-only.
 
 ### Neovim plugins

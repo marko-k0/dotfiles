@@ -42,14 +42,28 @@ HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
 
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
 
-# Resolve the real binary, not a launcher. A mise shim for a GitHub-backend
-# tool is a symlink to mise itself, so `readlink -f` on one would hand bwrap
-# `mise` and jcode's flags would be rejected.
-JCODE_BIN="$(readlink -f "$(command -v jcode || true)" 2>/dev/null || true)"
-[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || die "jcode not found (install it: curl -fsSL https://jcode.sh/install | bash)"
-case "$(basename "$JCODE_BIN")" in
-    mise) die "resolved '$JCODE_BIN' is the mise launcher, not the jcode binary" ;;
-esac
+# Resolve the real binary, not a launcher. mise shims are symlinks to mise
+# itself, so `readlink -f` on one would hand bwrap `mise` and jcode's flags
+# would be rejected; in that case ask mise for the installed path. The pinned
+# tool is installed by the mise hook, so this is the normal path once jcode is
+# in software.yaml. JCODE_SANDBOX_BIN overrides resolution (scratch installs).
+resolve_jcode() {
+    local candidate
+    if [ -n "${JCODE_SANDBOX_BIN:-}" ]; then
+        readlink -f "$JCODE_SANDBOX_BIN"
+        return 0
+    fi
+    candidate="$(command -v jcode || true)"
+    if [ -n "$candidate" ] && [ "$(basename "$(readlink -f "$candidate")")" = mise ]; then
+        candidate="$(mise which jcode 2>/dev/null | tail -1)"
+    fi
+    if [ -n "$candidate" ]; then
+        readlink -f "$candidate"
+    fi
+}
+JCODE_BIN="$(resolve_jcode)"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] ||
+    die "jcode not found (mise installs the pinned version: chezmoi apply)"
 JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
 [ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
 
