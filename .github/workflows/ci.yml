@@ -225,8 +225,7 @@ jobs:
           # \$ keeps the shell from expanding these: they are literal text that
           # must appear in the rendered script (SC2016 is right to complain).
           for pair in 'LITELLM_VERSION="1.104.0"' 'LITELLM_PYTHON="3.12"' \
-                      "litellm[proxy,extra-proxy]==\${LITELLM_VERSION}" \
-                      'master_key.txt'; do
+                      "litellm[proxy,extra-proxy]==\${LITELLM_VERSION}"; do
             grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
               echo "ERROR: litellm hook is missing: ${pair}" >&2; exit 1; }
           done
@@ -247,7 +246,7 @@ jobs:
           # Provider keys are fetched at start through the keeper's token, so
           # up.sh must use the credential and one bws call, never a literal.
           for pair in 'CREDENTIALS_DIRECTORY' 'bws secret list' \
-                      'BWS_ACCESS_TOKEN' '--prepare' 'curl -sf --config -' \
+                      'BWS_ACCESS_TOKEN' '--prepare' 'curl -sf' \
                       'db_password.txt' 'POSTGRES_PASSWORD=' \
                       'ALTER USER litellm PASSWORD'; do
             grep -qF -- "$pair" /tmp/litellm-up.sh || {
@@ -262,6 +261,20 @@ jobs:
             echo "ERROR: a literal credential leaked into litellm up.sh" >&2
             exit 1
           fi
+          # The gateway authenticates nothing: no master key anywhere, and the
+          # permit flag is what lets litellm boot without one.
+          for f in /tmp/litellm-run_after_60_litellm.sh /tmp/litellm-up.sh; do
+            if grep -qE 'master_key\.txt|LITELLM_MASTER_KEY' "$f"; then
+              echo "ERROR: a gateway master key is back in ${f}" >&2; exit 1
+            fi
+          done
+          if grep -qE '^  master_key:' /tmp/litellm-config.yaml; then
+            echo "ERROR: litellm config sets a master key again" >&2; exit 1
+          fi
+          grep -qF 'dangerously_permit_weak_or_unset_master_key: true' \
+            /tmp/litellm-config.yaml || {
+            echo "ERROR: litellm cannot boot keyless without the permit flag" >&2
+            exit 1; }
           # Secret ids are per-machine chezmoi data, never repo content: a fork
           # must not inherit ids it cannot read, and a committed id is dead
           # weight for anyone else.
