@@ -359,6 +359,13 @@ services:
       jcode:
         provider: litellm
         default_model: OpenRouter/GLM-5.3-Flash
+      # The `acp:` block in config.yaml shadows the builtin jcode row with the
+      # sandboxed command, and its harness id is `acp:<slug>`. Without this entry
+      # that agent has no provider binding. The bare `jcode` key above stays for
+      # `omni run --harness jcode`, which resolves the row by name.
+      acp:jcode:
+        provider: litellm
+        default_model: OpenRouter/GLM-5.3-Flash
       pi-native:
         provider: litellm
         default_model: OpenRouter/GLM-5.3-Flash

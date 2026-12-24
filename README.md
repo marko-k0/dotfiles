@@ -415,6 +415,17 @@ origin has to be in `omnigent_origins`: the proxy alone is not enough, because
 the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
 listed there.
 
+The guard that answers `403 ... requires a trusted Origin header` reads
+`OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
+config-file key for it. `config.fish` exports it from the same
+`omnigent_origins` list, so a server started from a fish shell is covered and a
+plain restart picks up a changed origin list. That restart has to keep the
+`--agent` flags from the section below: they are start-time only, so
+`omni server stop && omni server --background` without them drops the sandboxed
+profiles from the picker. A server started from anything else (nohup, cron, a
+non-interactive ssh) needs the variable passed explicitly, or started from
+fish.
+
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
 
@@ -459,6 +470,65 @@ no unit here: it would mean two owners of one file, and re-deriving an
 environment only the CLI knows how to build. Enable it once per machine, then
 `loginctl enable-linger "$USER"`, which omnigent does not set and a user unit
 needs to start without a login.
+
+### Sandboxed agent profiles
+
+omnigent confines a session only when the agent says so: it builds its own
+built-in agents with `os_env.sandbox.type: none`, the bundle it generates from
+an `acp:` entry is hardcoded to `none`, and `inference.harnesses` has no
+`os_env` field. Two boundaries exist here, one per kind of harness.
+
+**ACP (jcode).** The `acp:` block in the managed `config.yaml` launches
+`jcode-sandbox acp --provider-profile litellm`, so the bwrap policy this repo
+already maintains contains the whole jcode process tree and the workspace stays
+the only writable place. A session must have its workspace under `~/Dev`
+(`JCODE_SANDBOX_WORKSPACE` moves that root), because the wrapper refuses to
+start elsewhere.
+
+The entry is named `Jcode` for a reason. omnigent ships a builtin `jcode` ACP row
+whose command is fixed to `jcode acp` and whose generated bundle hardcodes
+`sandbox.type: none`, so the builtin cannot be confined. A configured agent
+whose slug matches a builtin row shadows it, which is what makes this the *only*
+jcode entry in the picker: same name, same agent id, sandboxed command. A
+sandbox-flavoured name such as `Jcode (sandbox)` slugs to `jcode-sandbox`, does
+not shadow, and leaves the unconfined builtin next to it.
+
+**Native harnesses.** `~/.omnigent/agents/{claude,codex,pi}-sandbox/config.yaml`
+ship `os_env.sandbox` with `linux_bwrap`. They are registered by the server
+process, not uploaded: `omni agent add` rejects any grant outside the workspace
+("must be relative paths within the workspace"), and these profiles need the
+harness's own home, so the only route is a start-time flag:
+
+```bash
+omni server --background \
+  --agent ~/.omnigent/agents/claude-sandbox \
+  --agent ~/.omnigent/agents/codex-sandbox \
+  --agent ~/.omnigent/agents/pi-sandbox
+```
+
+The omnigent hook prints exactly that line on apply. If a server is already
+answering it asks `/v1/agents` which profiles it actually loaded and warns only
+about the ones missing, so a correctly started server is silent.
+`~/.omnigent/agents` is not auto-loaded, and a
+parent directory is not accepted either, so each bundle needs its own flag. They
+appear next to the built-ins in the picker under those names.
+
+| Profile | Writes | Reads |
+|---|---|---|
+| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree |
+| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree |
+| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree |
+
+`cwd` is read-only by default, which is why the workspace is listed explicitly,
+and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
+so a broad read grant cannot reach `~/.ssh`. Three constraints from omnigent's
+side: worker `egress_rules` are implemented for Codex and the Claude SDK only, so
+these profiles get `allow_network: true` to reach the loopback gateway instead of
+an allow-list; `copilot`, `cursor`, `hermes` and `antigravity` refuse confinement
+outright; and a policy that cannot be built stops the session rather than running
+unconfined. On this host `bwrap` is 0.9.0, which predates the
+`--overlay-src`/`--tmp-overlay` flags, so disposable `copy_on_write` write paths
+are unavailable until it reaches 0.11.
 
 ## What's included
 

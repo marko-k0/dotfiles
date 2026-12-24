@@ -1,0 +1,18 @@
+# Sandboxed Codex profile. Same reasoning as claude-sandbox/config.yaml.
+#
+# Codex keeps its own home in `~/.codex` (config plus auth), and it writes an
+# app-server log there, so that directory is both read and written.
+spec_version: 1
+name: codex-sandbox
+description: Codex through the local gateway, inside the OS sandbox.
+executor:
+  type: omnigent
+  config:
+    harness: codex-native
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    write_paths: [".", "~/.codex"]
+    read_paths: ["~/.codex", "~/.local/share/mise", "~/.local/bin"]
+    allow_network: true

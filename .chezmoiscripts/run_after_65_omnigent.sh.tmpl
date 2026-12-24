@@ -44,6 +44,49 @@ if ! command -v omni >/dev/null 2>&1; then
     warn "omni is not on PATH yet; open a new shell (uv tool bin dir)"
 fi
 
+# Sandboxed agent profiles live in ~/.omnigent/agents (one directory each).
+# They can only be registered by the process that owns the server, because the
+# uploaded path (`omni agent add`) rejects a grant outside the workspace and
+# these profiles need the harness's own home. `omni server --agent <dir>` is the
+# trusted route, and it is start-time only, so the hook points at the command
+# instead of registering anything behind your back.
+AGENTS_DIR="$HOME/.omnigent/agents"
+if [ -d "$AGENTS_DIR" ]; then
+    agent_args=""
+    for dir in "$AGENTS_DIR"/*/; do
+        [ -f "${dir}config.yaml" ] || continue
+        agent_args="${agent_args} --agent ${dir%}"
+    done
+    if [ -n "$agent_args" ]; then
+        # A server already started with these flags answers too, so ask it which
+        # agents it has instead of assuming a running server means they are
+        # missing.
+        PORT="{{ .services.omnigent.port }}"
+        agents_json="$(curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/agents?limit=200" || true)"
+        if [ -z "$agents_json" ]; then
+            log "sandboxed profiles are registered at server start:"
+            log "  omni server --background${agent_args}"
+        else
+            missing=""
+            for dir in "$AGENTS_DIR"/*/; do
+                [ -f "${dir}config.yaml" ] || continue
+                name="$(basename "$dir")"
+                case "$agents_json" in
+                    *"\"${name}\""*) ;;
+                    *) missing="${missing} ${name}" ;;
+                esac
+            done
+            if [ -z "$missing" ]; then
+                log "sandboxed profiles registered on the running server"
+            else
+                warn "the running server has no agent for:${missing}"
+                log "restart it to load them:"
+                log "  omni server stop && omni server --background${agent_args}"
+            fi
+        fi
+    fi
+fi
+
 # config.yaml is read at server start, so a config change needs a restart.
 # Nothing to reconcile automatically: the server is started by hand.
 log "up to date"
