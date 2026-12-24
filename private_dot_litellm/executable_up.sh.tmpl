@@ -1,12 +1,18 @@
 #!/bin/bash
 # Bring up the local litellm gateway on THIS machine:
-#   1) PostgreSQL (docker container, loopback only) for virtual keys and logs
+#   1) PostgreSQL (docker container, loopback only) for spend logs
 #   2) litellm proxy on 127.0.0.1, with the upstreams declared in config.yaml
+#
+# The proxy does not authenticate: config.yaml sets no master key, so any
+# client can call it and no secret has to be handed to jcode, omnigent or a
+# script. That is why the listener is loopback-only, and why the machine's
+# own users are the only thing standing between the upstream keys and the
+# network.
 #
 # Two callers, one code path:
 #   - systemd `litellm-gateway.service` runs `up.sh --prepare`: it gets the
-#     database ready and writes the proxy environment (upstream keys, master
-#     key, DATABASE_URL) to a 0600 file inside the unit's tmpfs
+#     database ready and writes the proxy environment (upstream keys,
+#     DATABASE_URL) to a 0600 file inside the unit's tmpfs
 #     RuntimeDirectory. systemd then execs the proxy itself, so it is a
 #     tracked process that restarts on failure; this script never starts the
 #     proxy in that mode.
@@ -20,8 +26,8 @@
 #   - upstream keys: Bitwarden Secrets Manager via the machine token the keeper
 #     hands the unit ($CREDENTIALS_DIRECTORY/bws-token), or BWS_ACCESS_TOKEN
 #     when run by hand. An env file is the fallback for unenrolled machines.
-#   - master key: $LITELLM_MASTER_KEY, else ~/.litellm/master_key.txt, which
-#     the chezmoi hook generates once per machine
+#   - no proxy credential: the proxy accepts every request, and there is no
+#     key file to generate, read or rotate
 #   - database password: ~/.litellm/db_password.txt, generated once per machine
 set -euo pipefail
 
@@ -35,7 +41,6 @@ esac
 LL_DIR="${LITELLM_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 LL_CONFIG="${LL_DIR}/config.yaml"
 LL_LOG="${LL_DIR}/proxy.log"
-LL_VKEY="${LITELLM_VKEY:-${LL_DIR}/vkey.txt}"
 DB_CONTAINER="${LITELLM_DB_CONTAINER:-{{ .services.litellm.database.container }}}"
 DB_PORT="${LITELLM_DB_PORT:-{{ .services.litellm.database.port }}}"
 DB_IMAGE="${LITELLM_DB_IMAGE:-{{ .services.litellm.database.image }}}"
@@ -159,15 +164,6 @@ for cand in "${LITELLM_ENV_FILE:-}" "$HOME/.litellm/env" "$HOME/.omnigent/env"; 
     fi
 done
 
-MASTER_KEY="${LITELLM_MASTER_KEY:-}"
-if [ -z "$MASTER_KEY" ] && [ -r "${LL_DIR}/master_key.txt" ]; then
-    MASTER_KEY="$(tr -d '[:space:]' < "${LL_DIR}/master_key.txt")"
-fi
-if [ -z "$MASTER_KEY" ]; then
-    echo "ERROR: no litellm master key: set LITELLM_MASTER_KEY or run the chezmoi hook" >&2
-    exit 1
-fi
-
 gather_keys() {
     NEARAI_API_KEY=""
     DEEPINFRA_API_KEY=""
@@ -190,7 +186,6 @@ gather_keys() {
         warn "no keeper token and no env file: upstream API keys will be empty"
     fi
     export NEARAI_API_KEY DEEPINFRA_API_KEY OPENROUTER_API_KEY
-    export LITELLM_MASTER_KEY="$MASTER_KEY"
 }
 
 # --- PostgreSQL -------------------------------------------------------------
@@ -277,15 +272,9 @@ ensure_postgres() {
 }
 
 # --- proxy ------------------------------------------------------------------
-# Keys never reach curl's argv: the Authorization header is fed through stdin.
+# The proxy authenticates nothing, so this is a plain unauthenticated probe.
 http_ok() {
-    if [ -n "${1:-}" ]; then
-        printf 'header = "Authorization: Bearer %s"\n' "$1" \
-            | curl -sf --config - "http://127.0.0.1:${LL_PORT}/v1/models" \
-                >/dev/null 2>&1
-    else
-        curl -sf "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1
-    fi
+    curl -sf "http://127.0.0.1:${LL_PORT}/v1/models" >/dev/null 2>&1
 }
 
 write_runtime_env() {
@@ -301,7 +290,6 @@ write_runtime_env() {
             printf 'NEARAI_API_KEY=%s\n' "$NEARAI_API_KEY"
             printf 'DEEPINFRA_API_KEY=%s\n' "$DEEPINFRA_API_KEY"
             printf 'OPENROUTER_API_KEY=%s\n' "$OPENROUTER_API_KEY"
-            printf 'LITELLM_MASTER_KEY=%s\n' "$MASTER_KEY"
             if [ -n "${DATABASE_URL:-}" ]; then
                 printf 'DATABASE_URL=%s\n' "$DATABASE_URL"
             fi
@@ -365,13 +353,8 @@ if [ "$need_start" -eq 1 ]; then
     done
 fi
 
-VK="$(cat "${LL_VKEY}" 2>/dev/null || true)"
-if [ -n "$VK" ] && http_ok "$VK"; then
+if http_ok; then
     log "OK: litellm serving models on :${LL_PORT}"
-    exit 0
-fi
-if http_ok "$MASTER_KEY"; then
-    log "OK: litellm serving models on :${LL_PORT} (master key)"
     exit 0
 fi
 echo "WARN: litellm health check failed, see ${LL_LOG}" >&2
