@@ -404,6 +404,109 @@ sudo aa-status | grep bwrap                           # profile loaded
 sudo bash .chezmoiscripts/run_onchange_36_userns_sandbox.sh
 ```
 
+### Running jcode inside the sandbox
+
+`~/.local/bin/jcode-sandbox` wraps jcode in `bwrap` so the tools it runs see a
+small, explicit filesystem instead of the whole home directory.
+
+The wrapper covers the whole process tree, not just the CLI. jcode runs tools in
+whichever process owns the agent: `jcode run` builds an in-process agent, an
+interactive session uses the daemon, and an ACP client gets a daemon spawned for
+it. Sandboxing only one of those would confine the UI and leave tool execution
+on the host, so every entry point goes through the wrapper and the daemon is a
+child of the sandboxed process.
+
+In fish, `jcode` itself is the sandboxed form (see
+`private_fish/functions/jcode.fish`), because the daemon is spawned by whichever
+client starts first: a single un-sandboxed `jcode` would leave every later
+session attached to a host daemon. Host-level work is the explicit exception.
+
+```bash
+jcode                             # interactive, sandboxed, from under ~/Dev
+jcode run "..."                   # one-shot, sandboxed
+jcode acp ...                     # ACP adapter, e.g. for omnigent
+jcode-sandbox --status            # what the sandbox can see
+JCODE_HOST=1 jcode ...            # host: dotfiles, systemd, package work
+JCODE_HOST=1 jcode update         # updates only work outside the sandbox
+```
+
+Mount list, which is the whole policy:
+
+| Path | Mode | Why |
+|---|---|---|
+| `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
+| `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
+| `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
+| `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
+| `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
+
+Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
+`$HOME` (it holds no copy), only for what a tool writes into it, which is why it
+is capped at 512 MiB (`JCODE_SANDBOX_HOME_SIZE`, iec units) and why the language
+caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
+files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
+secrets. The environment is cleared too, so a key exported in your shell does
+not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
+The cache is bound from `~/.cache/jcode-sandbox`, deliberately outside the
+sandbox-writable state directory: anything under `$STATE` can be replaced by a
+session, and a symlink left at a bind source would make the next launch mount
+whatever it points at. The wrapper additionally refuses symlinks at every bind
+source, so a swapped path stops startup instead of exposing the real `$HOME`.
+The cwd must be under the workspace, so a session cannot be started in a
+directory the sandbox does not mount.
+
+With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
+ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
+workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle with
+`os_env.sandbox` is the supported path there. Do not configure both.
+
+What this does not do: it does not namespace the network (the agent has to reach
+the model gateway), so it is write, read and environment containment, not egress
+control. It shares the host kernel, so it is not a boundary against a kernel
+exploit.
+
+jcode is pinned in `software.yaml` like every other tool, but through the
+`http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
+large `.bin`, and mise's `github` backend makes shims from archive member names,
+so it can never produce a `jcode` command. `rename_exe = "jcode"` renames the
+launcher (it finds its `.bin` through its own resolved path), `filter_bins` keeps
+that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
+`./lock.sh` records a digest per platform.
+
+## The local gateway profile
+
+Where the litellm gateway exists (`litellm = true` makes `~/.litellm/config.yaml`
+appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` writes a
+`[providers.litellm]` block into `~/.jcode/config.toml` when there is none yet,
+and never touches the file otherwise: jcode rewrites that file on its own
+(model choice, update checks, hotkeys), so it is owned by jcode, not chezmoi.
+
+The gateway does not authenticate, so `api_key` is an empty string. jcode
+refuses a provider with no key field at all, but accepts an empty one, which
+keeps every secret out of a file chezmoi or a fork might read. Only the default
+group is listed; pick the rest from the gateway with `/model`, or refresh the
+catalog with `/model refresh`.
+
+The pin only holds if jcode does not replace itself: release builds default to
+`--auto-update` on startup, which would overwrite the pinned binary. Turn that
+off once in jcode's own config (jcode rewrites that file, so chezmoi does not
+manage it):
+
+```toml
+# ~/.jcode/config.toml
+[features]
+check_updates = false
+```
+
+To bump jcode, change the version in `.chezmoidata/software.yaml`, run
+`./lock.sh`, and `chezmoi apply`. If a machine still has the old
+`curl | bash` install in `~/.local/bin/jcode`, delete it so the mise shim is the
+only `jcode`.
+
+The wrapper passes `--no-update` as well, so nothing updates from inside the
+sandbox, where the install tree is read-only.
+
 ### Neovim plugins
 
 Rust (rustaceanvim, crates.nvim), Go (gopls, goimports/gofumpt, delve),

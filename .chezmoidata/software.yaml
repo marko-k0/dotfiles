@@ -92,6 +92,12 @@ mise:
   # registry (e.g. "aqua:cilium/cilium-cli", which ships a `cilium` binary).
   tools:
     go: "1.27.4"
+    "http:jcode":  # github backend cannot shim `jcode`, the http one renames it (README)
+      version: "1.10.0"
+      url: 'https://github.com/1jehuang/jcode/releases/download/v{{ version }}/jcode-{{ os() }}-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz'
+      checksum_url: 'https://github.com/1jehuang/jcode/releases/download/v{{ version }}/SHA256SUMS'
+      rename_exe: jcode
+      filter_bins: [jcode]
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
     # same bytes and digests as the default vfox backend either way; aqua is
     # simply the backend the rest of this toolchain uses, and the only one the
@@ -247,6 +253,9 @@ packages:
     - util-linux
     - bpftrace
     - perf
+    # bwrap, for ~/.local/bin/jcode-sandbox (the Debian list carries it above;
+    # Arch needs the package name spelled out, and AppArmor does not gate it).
+    - bubblewrap
   # Raspbian: lighter, vim-only setup (no mise-managed tools there)
   raspbian:
     - fish
