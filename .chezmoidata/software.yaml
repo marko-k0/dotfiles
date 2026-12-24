@@ -92,22 +92,12 @@ mise:
   # registry (e.g. "aqua:cilium/cilium-cli", which ships a `cilium` binary).
   tools:
     go: "1.27.4"
-    # jcode ships a launcher script named jcode-<os>-<arch> plus a large .bin.
-    # mise's github backend names shims after archive members, so it can never
-    # provide a `jcode` command (verified: it yields jcode-linux-x86_64 and
-    # jcode-linux-x86_64.bin). The http backend renames the launcher to `jcode`
-    # and keeps the .bin beside it, which the launcher finds through its own
-    # path. The release publishes SHA256SUMS, so one checksum_url covers every
-    # platform and ./lock.sh records the per-platform digests. Self-update has
-    # to be off for the pin to hold: see the README (jcode is the one tool here
-    # that would otherwise update itself in place).
-    "http:jcode":
+    "http:jcode":  # github backend cannot shim `jcode`, the http one renames it (README)
       version: "1.10.0"
       url: 'https://github.com/1jehuang/jcode/releases/download/v{{ version }}/jcode-{{ os() }}-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz'
       checksum_url: 'https://github.com/1jehuang/jcode/releases/download/v{{ version }}/SHA256SUMS'
       rename_exe: jcode
-      filter_bins:
-        - jcode
+      filter_bins: [jcode]
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
     # same bytes and digests as the default vfox backend either way; aqua is
     # simply the backend the rest of this toolchain uses, and the only one the
