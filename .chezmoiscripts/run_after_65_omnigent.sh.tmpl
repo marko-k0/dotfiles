@@ -58,10 +58,31 @@ if [ -d "$AGENTS_DIR" ]; then
         agent_args="${agent_args} --agent ${dir%}"
     done
     if [ -n "$agent_args" ]; then
-        log "sandboxed profiles need this server start (start-time flags):"
-        log "  omni server --background${agent_args}"
-        if curl -sf -o /dev/null --max-time 2 "http://127.0.0.1:{{ .services.omnigent.port }}/v1/agents?limit=1"; then
-            warn "a server is already running without them; restart it to see the profiles"
+        # A server already started with these flags answers too, so ask it which
+        # agents it has instead of assuming a running server means they are
+        # missing.
+        PORT="{{ .services.omnigent.port }}"
+        agents_json="$(curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/agents?limit=200" || true)"
+        if [ -z "$agents_json" ]; then
+            log "sandboxed profiles are registered at server start:"
+            log "  omni server --background${agent_args}"
+        else
+            missing=""
+            for dir in "$AGENTS_DIR"/*/; do
+                [ -f "${dir}config.yaml" ] || continue
+                name="$(basename "$dir")"
+                case "$agents_json" in
+                    *"\"${name}\""*) ;;
+                    *) missing="${missing} ${name}" ;;
+                esac
+            done
+            if [ -z "$missing" ]; then
+                log "sandboxed profiles registered on the running server"
+            else
+                warn "the running server has no agent for:${missing}"
+                log "restart it to load them:"
+                log "  omni server stop && omni server --background${agent_args}"
+            fi
         fi
     fi
 fi

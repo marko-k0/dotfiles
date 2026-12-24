@@ -133,6 +133,7 @@ jobs:
             name="$(mise x yq@4.54.3 -- yq '.name' "$f")"
             harness="$(mise x yq@4.54.3 -- yq '.executor.config.harness' "$f")"
             writes="$(mise x yq@4.54.3 -- yq '.os_env.sandbox.write_paths | length' "$f")"
+            kind="$(mise x yq@4.54.3 -- yq '.os_env.sandbox.type // "auto"' "$f")"
             if [ "${name}" != "$(basename "$d")" ]; then
               echo "ERROR: $f names itself '${name}', directory says $(basename "$d")" >&2
               exit 1
@@ -144,6 +145,13 @@ jobs:
             if [ "${writes:-0}" -lt 1 ]; then
               echo "ERROR: $f grants no write path, so cwd stays read-only" >&2; exit 1
             fi
+            # `auto` resolves to the platform backend, which is linux_bwrap here;
+            # anything else means the profile stopped confining.
+            case "${kind}" in
+              auto|linux_bwrap) ;;
+              *) echo "ERROR: $f asks for sandbox type '${kind}', not confinement" >&2
+                 exit 1 ;;
+            esac
           done
       - name: "Machine-gated hook: WARP proxy"
         # The default render above exercises the disabled branch (no chezmoi

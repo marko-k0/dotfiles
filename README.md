@@ -418,10 +418,13 @@ listed there.
 The guard that answers `403 ... requires a trusted Origin header` reads
 `OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
 config-file key for it. `config.fish` exports it from the same
-`omnigent_origins` list, so a server started from a fish shell is covered and
-`omni server stop && omni server --background` is enough. A server started from
-anything else (nohup, cron, a non-interactive ssh) needs the variable passed
-explicitly, or started from fish.
+`omnigent_origins` list, so a server started from a fish shell is covered and a
+plain restart picks up a changed origin list. That restart has to keep the
+`--agent` flags from the section below: they are start-time only, so
+`omni server stop && omni server --background` without them drops the sandboxed
+profiles from the picker. A server started from anything else (nohup, cron, a
+non-interactive ssh) needs the variable passed explicitly, or started from
+fish.
 
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
@@ -503,8 +506,10 @@ omni server --background \
   --agent ~/.omnigent/agents/pi-sandbox
 ```
 
-The omnigent hook prints exactly that line on apply and warns when a server is
-already running without it. `~/.omnigent/agents` is not auto-loaded, and a
+The omnigent hook prints exactly that line on apply. If a server is already
+answering it asks `/v1/agents` which profiles it actually loaded and warns only
+about the ones missing, so a correctly started server is silent.
+`~/.omnigent/agents` is not auto-loaded, and a
 parent directory is not accepted either, so each bundle needs its own flag. They
 appear next to the built-ins in the picker under those names.
 
