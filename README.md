@@ -460,6 +460,55 @@ environment only the CLI knows how to build. Enable it once per machine, then
 `loginctl enable-linger "$USER"`, which omnigent does not set and a user unit
 needs to start without a login.
 
+### Sandboxed agent profiles
+
+omnigent confines a session only when the agent says so: it builds its own
+built-in agents with `os_env.sandbox.type: none`, the bundle it generates from
+an `acp:` entry is hardcoded to `none`, and `inference.harnesses` has no
+`os_env` field. Two boundaries exist here, one per kind of harness.
+
+**ACP (jcode).** The `acp:` block in the managed `config.yaml` launches
+`jcode-sandbox acp --provider-profile litellm`, so the bwrap policy this repo
+already maintains contains the whole jcode process tree and the workspace stays
+the only writable place. A session must have its workspace under `~/Dev`
+(`JCODE_SANDBOX_WORKSPACE` moves that root), because the wrapper refuses to
+start elsewhere.
+
+**Native harnesses.** `~/.omnigent/agents/{claude,codex,pi}-sandbox/config.yaml`
+ship `os_env.sandbox` with `linux_bwrap`. They are registered by the server
+process, not uploaded: `omni agent add` rejects any grant outside the workspace
+("must be relative paths within the workspace"), and these profiles need the
+harness's own home, so the only route is a start-time flag:
+
+```bash
+omni server --background \
+  --agent ~/.omnigent/agents/claude-sandbox \
+  --agent ~/.omnigent/agents/codex-sandbox \
+  --agent ~/.omnigent/agents/pi-sandbox
+```
+
+The omnigent hook prints exactly that line on apply and warns when a server is
+already running without it. `~/.omnigent/agents` is not auto-loaded, and a
+parent directory is not accepted either, so each bundle needs its own flag. They
+appear next to the built-ins in the picker under those names.
+
+| Profile | Writes | Reads |
+|---|---|---|
+| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree |
+| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree |
+| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree |
+
+`cwd` is read-only by default, which is why the workspace is listed explicitly,
+and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
+so a broad read grant cannot reach `~/.ssh`. Three constraints from omnigent's
+side: worker `egress_rules` are implemented for Codex and the Claude SDK only, so
+these profiles get `allow_network: true` to reach the loopback gateway instead of
+an allow-list; `copilot`, `cursor`, `hermes` and `antigravity` refuse confinement
+outright; and a policy that cannot be built stops the session rather than running
+unconfined. On this host `bwrap` is 0.9.0, which predates the
+`--overlay-src`/`--tmp-overlay` flags, so disposable `copy_on_write` write paths
+are unavailable until it reaches 0.11.
+
 ## What's included
 
 - **Fish shell** - Vi mode, Tide prompt, fzf integration, git aliases

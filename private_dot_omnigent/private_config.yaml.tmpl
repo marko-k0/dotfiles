@@ -13,6 +13,24 @@
 # has no credential at all. Nothing secret is involved, and no environment
 # variable has to exist for this file to work.
 
+# ACP agents are the one place a sandbox can be attached through config: omnigent
+# hardcodes `sandbox.type: none` into the bundle it generates for each entry
+# here, so the confinement has to come from the command itself. jcode-sandbox is
+# the bwrap wrapper this repo already ships, which keeps one policy instead of
+# nesting a second sandbox inside omnigent's. It refuses a session whose
+# workspace is outside ~/Dev (JCODE_SANDBOX_WORKSPACE changes that).
+acp:
+  agents:
+  - command: jcode-sandbox acp --provider-profile litellm
+    # A custom ACP agent gets no vendor variable family, so anything the sandbox
+    # would otherwise strip has to be named. The gateway needs none of these; the
+    # harness may.
+    env_passthrough:
+    - DEEPINFRA_API_KEY
+    - NEARAI_API_KEY
+    - OPENAI_API_KEY
+    name: Jcode (litellm)
+
 cors:
   allow_credentials: true
   allow_headers:

@@ -359,6 +359,12 @@ services:
       jcode:
         provider: litellm
         default_model: OpenRouter/GLM-5.3-Flash
+      # Same harness through ACP. The `acp:` block in config.yaml defines that
+      # agent, and this is the model window it gets; without this entry the ACP
+      # agent has no provider binding.
+      acp:jcode-litellm:
+        provider: litellm
+        default_model: OpenRouter/GLM-5.3-Flash
       pi-native:
         provider: litellm
         default_model: OpenRouter/GLM-5.3-Flash

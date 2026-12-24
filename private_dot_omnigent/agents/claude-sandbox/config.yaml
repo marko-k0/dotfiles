@@ -1,0 +1,32 @@
+# Sandboxed Claude profile.
+#
+# omnigent builds its built-in agents itself, and every one of them carries
+# `os_env.sandbox.type: none`, so confinement only exists in an agent config
+# like this one. `~/.omnigent/config.yaml` cannot express it: neither the
+# `acp:` block nor `inference.harnesses` accepts an `os_env`.
+#
+# Registered by the server that owns it: `omni server --agent <this dir>`,
+# which the omnigent hook prints on apply. The uploaded path (`omni agent add`)
+# refuses any grant outside the workspace, and this profile needs the harness's
+# own home, so the trusted host-side flag is the only way in.
+#
+# The grants are the minimum observed for this harness: it reads its own
+# `~/.claude` and `~/.claude.json` and writes session transcripts there, and it
+# needs the toolchain's bin directories. The workspace stays read-only until it
+# is listed under `write_paths`, which is why "." is there.
+spec_version: 1
+name: claude-sandbox
+description: Claude through the local gateway, inside the OS sandbox.
+executor:
+  type: omnigent
+  config:
+    harness: claude-native
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    write_paths: [".", "~/.claude"]
+    read_paths: ["~/.claude", "~/.claude.json", "~/.local/share/mise", "~/.local/bin"]
+    # The gateway is loopback, and worker egress_rules are only implemented for
+    # Codex and the Claude SDK, so this harness gets a plain on/off switch.
+    allow_network: true

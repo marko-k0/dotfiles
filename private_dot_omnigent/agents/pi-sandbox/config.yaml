@@ -1,0 +1,20 @@
+# Sandboxed Pi profile. Same reasoning as claude-sandbox/config.yaml.
+#
+# Pi reads its credentials from `~/.pi/agent` and keeps its bridge scratch under
+# the omnigent data directory (`~/.omnigent/pi-native`), which is the writable
+# path it needs; it must not be granted the host temp root, because the sandbox
+# launcher lives there and the launch is refused.
+spec_version: 1
+name: pi-sandbox
+description: Pi through the local gateway, inside the OS sandbox.
+executor:
+  type: omnigent
+  config:
+    harness: pi-native
+os_env:
+  type: caller_process
+  cwd: .
+  sandbox:
+    write_paths: [".", "~/.omnigent/pi-native"]
+    read_paths: ["~/.pi", "~/.omnigent/pi-native", "~/.local/share/mise", "~/.local/bin"]
+    allow_network: true
