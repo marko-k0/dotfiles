@@ -425,6 +425,20 @@ the only real lever.
 ~/.omnigent/db_check.py --vacuum     # reclaim free pages (needs the server stopped)
 ```
 
+**The process is not managed, and needs no unit.** `omni server --background`
+detaches itself (pid in `~/.omnigent/local_server.pid`, log under
+`~/.omnigent/logs/server/`), which is all a local install needs, and the config
+is read fresh per request, so a config change is a restart rather than a
+re-install. Where the host has to survive a reboot, upstream ships the unit
+itself: `omni host enable` writes
+`~/.config/systemd/user/omnigent-host.service` and `omni host disable` removes
+it, capturing the calling shell's environment into `Environment=` lines and
+recording the file in omnigent's own install ledger. That is why chezmoi renders
+no unit here: it would mean two owners of one file, and re-deriving an
+environment only the CLI knows how to build. Enable it once per machine, then
+`loginctl enable-linger "$USER"`, which omnigent does not set and a user unit
+needs to start without a login.
+
 ## What's included
 
 - **Fish shell** - Vi mode, Tide prompt, fzf integration, git aliases
