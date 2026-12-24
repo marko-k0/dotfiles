@@ -26,6 +26,7 @@ chmod 440 /etc/sudoers.d/tester
 
 run_init_as_tester
 check_setup_scripts_ran
+check_gated_services_absent
 
 check_core_binaries
 # Arch no longer installs neovim/fzf/go from pacman: mise owns them

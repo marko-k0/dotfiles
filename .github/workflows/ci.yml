@@ -131,6 +131,299 @@ jobs:
           grep -q 'proxy port' /tmp/warp-enabled.sh || {
             echo "ERROR: warp hook enabled branch looks wrong" >&2; exit 1; }
           mise x shellcheck@0.12.0 -- shellcheck -x /tmp/warp-enabled.sh
+      - name: "Machine-gated hook: attended token keeper"
+        # Unit + arm-script contract, one grep per property, no boilerplate:
+        # every pattern MUST appear (anchored full-line or bare word), so a
+        # casual edit to the queueing gate fails CI. Queueing dependents
+        # (Requires + infinite TimeoutStartSec) IS the security property.
+        run: |
+          set -euo pipefail
+          must_have() { grep -Eq -- "$2" "$1" || { echo "ERROR: $3" >&2; exit 1; }; }
+          # Hook renders skip without the key and enables with it.
+          grep -q 'not enabled on this machine' \
+            /tmp/rendered/run_after_25_bws_key.sh
+          printf '{"bws":true}' > /tmp/ovr-bws.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-bws.json \
+            < .chezmoiscripts/run_after_25_bws_key.sh.tmpl > /tmp/bws-enabled.sh
+          ! grep -q '{{' /tmp/bws-enabled.sh || { echo "unrendered action"; exit 1; }
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/bws-enabled.sh
+          # Unit: tmpfs-only token storage, infinite queue, idempotent re-arm,
+          # boot-start link, and a system-manager install path (the hook copies
+          # it to /etc/systemd/system because chezmoi cannot write /etc).
+          u=private_dot_local/share/dotfiles/bws-key.service
+          must_have "$u" '^TimeoutStartSec=0$' 'keeper must wait indefinitely (queueing gate)'
+          must_have "$u" '^RuntimeDirectory=bws-key$' 'keeper must own its tmpfs dir'
+          must_have "$u" '^RuntimeDirectoryMode=0700$' 'keeper runtime dir must be 0700'
+          must_have "$u" '^RuntimeDirectoryPreserve=restart$' 'keeper must survive restarts but drop the token on stop'
+          must_have "$u" 'RemainAfterExit=yes' 'keeper must stay active after arming'
+          must_have "$u" '^WantedBy=multi-user.target$' 'keeper must have a boot-start link'
+          must_have /tmp/bws-enabled.sh 'etc/systemd/system/bws-key.service' \
+            'hook must install the unit into the system manager path'
+          must_have /tmp/bws-enabled.sh 'enable --now --no-block' \
+            'hook must not block chezmoi apply while the keeper waits'
+          must_have /tmp/bws-enabled.sh 'this hook needs sudo' \
+            'hook must say so instead of dying when the apply user has no sudo'
+          # bws has no token-file option (only BWS_ACCESS_TOKEN / --access-token),
+          # so documenting a token-file env var would hand consumers a broken
+          # contract. Guard the claim everywhere it could reappear.
+          ! grep -rq 'BWS_ACCESS_TOKEN_FILE' \
+            README.md private_dot_local/share/dotfiles .chezmoiscripts || {
+            echo 'ERROR: bws has no token-file option; do not document BWS_ACCESS_TOKEN_FILE' >&2; exit 1; }
+          # Arm script: prompts (no file/argv token path), stores 0600, refuses
+          # to run unprivileged, no-op when already armed, re-prompts on empty.
+          a=private_dot_local/share/dotfiles/bws-key-arm.sh
+          must_have "$a" 'systemd-ask-password' 'arm script must prompt, not read a token file'
+          must_have "$a" '-ne 0' 'arm script must refuse unprivileged runs'
+          must_have "$a" 'umask 077' 'arm script must default-private the token'
+          must_have "$a" 'chmod 0600' 'arm script must enforce 0600 on the token'
+          must_have "$a" 'TOKEN_FILE" ]' 'arm script must skip when already armed'
+          must_have "$a" '^    warn "empty key' 'arm script must re-prompt on an empty answer'
+          echo "bws-key gate checks OK"
+      - name: "Machine-gated service: local litellm gateway"
+        # Same idea as the WARP step: the default render above exercises the
+        # disabled branch. Render the enabled branch from the data key, then
+        # check the rendered service surface: ports and pins come from
+        # .chezmoidata, and no credential may ever be a literal here.
+        run: |
+          set -euo pipefail
+          grep -q '\[litellm\] not enabled on this machine' \
+            /tmp/rendered/run_after_60_litellm.sh || {
+            echo "ERROR: litellm hook does not skip without its data key" >&2; exit 1; }
+
+          printf '{"litellm":true}' > /tmp/ovr-litellm.json
+          render() {
+            chezmoi execute-template --source . \
+              --override-data-file /tmp/ovr-litellm.json < "$1" > "$2"
+            if grep -q '{{' "$2"; then
+              echo "ERROR: unrendered template action in $1" >&2; exit 1
+            fi
+          }
+          render .chezmoiscripts/run_after_60_litellm.sh.tmpl \
+            /tmp/litellm-run_after_60_litellm.sh
+          render private_dot_litellm/executable_up.sh.tmpl /tmp/litellm-up.sh
+          render private_dot_litellm/private_config.yaml.tmpl \
+            /tmp/litellm-config.yaml
+          mise x shellcheck@0.12.0 -- shellcheck -x \
+            /tmp/litellm-run_after_60_litellm.sh /tmp/litellm-up.sh
+
+          # litellm peels one `openai/` per hop and Near publishes the id as
+          # `openai/gpt-5.6-luna`, so the chat group needs two prefixes and the
+          # responses path Codex uses (bridged to chat) needs three. Verified
+          # against the gateway: two on the responses path sends `gpt-5.6-luna`
+          # and three on chat sends `openai/openai/gpt-5.6-luna`, both a 400.
+          for pair in \
+            'Codex/GPT-5.6-Luna|openai/openai/openai/gpt-5.6-luna' \
+            'Near/GPT-5.6-Luna|openai/openai/gpt-5.6-luna'; do
+            group=${pair%%|*}
+            want=${pair#*|}
+            grep -A2 -F "model_name: \"${group}\"" /tmp/litellm-config.yaml \
+              | grep -F "model: ${want}" > /dev/null || {
+              echo "ERROR: ${group} does not target ${want}" >&2; exit 1; }
+          done
+
+          # Values must come from .chezmoidata/software.yaml, not be duplicated.
+          # \$ keeps the shell from expanding these: they are literal text that
+          # must appear in the rendered script (SC2016 is right to complain).
+          for pair in 'LITELLM_VERSION="1.104.0"' 'LITELLM_PYTHON="3.12"' \
+                      "litellm[proxy,extra-proxy]==\${LITELLM_VERSION}"; do
+            grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
+              echo "ERROR: litellm hook is missing: ${pair}" >&2; exit 1; }
+          done
+          # The apply output must keep telling the user how to enroll, and that
+          # the gateway waits for the keeper instead of starting keyless.
+          for pair in 'bws = true' 'chezmoi apply' 'bws-key.service' \
+                      'systemd-tty-ask-password-agent' 'this hook needs sudo'; do
+            grep -qF "$pair" /tmp/litellm-run_after_60_litellm.sh || {
+              echo "ERROR: litellm hook lost its enrollment hint: ${pair}" >&2
+              exit 1; }
+          done
+          # Dependencies do not cross systemd managers: a user unit could not
+          # gate on the keeper, so the hook must never go back to --user.
+          if grep -q 'systemctl --user' /tmp/litellm-run_after_60_litellm.sh; then
+            echo "ERROR: litellm hook uses a user unit again" >&2; exit 1
+          fi
+
+          # Provider keys are fetched at start through the keeper's token, so
+          # up.sh must use the credential and one bws call, never a literal.
+          for pair in 'CREDENTIALS_DIRECTORY' 'bws secret list' \
+                      'BWS_ACCESS_TOKEN' '--prepare' 'curl -sf' \
+                      'db_password.txt' 'POSTGRES_PASSWORD=' \
+                      'ALTER USER litellm PASSWORD'; do
+            grep -qF -- "$pair" /tmp/litellm-up.sh || {
+              echo "ERROR: litellm up.sh lost the keeper token path: ${pair}" >&2
+              exit 1; }
+          done
+          if grep -qE '\-H +"Authorization' /tmp/litellm-up.sh; then
+            echo "ERROR: a gateway key is back on curl's command line" >&2
+            exit 1
+          fi
+          if grep -qE '=\s*"?sk-[A-Za-z0-9]' /tmp/litellm-up.sh; then
+            echo "ERROR: a literal credential leaked into litellm up.sh" >&2
+            exit 1
+          fi
+          # The gateway authenticates nothing: no master key anywhere, and the
+          # permit flag is what lets litellm boot without one.
+          for f in /tmp/litellm-run_after_60_litellm.sh /tmp/litellm-up.sh; do
+            if grep -qE 'master_key\.txt|LITELLM_MASTER_KEY' "$f"; then
+              echo "ERROR: a gateway master key is back in ${f}" >&2; exit 1
+            fi
+          done
+          # Secret ids are per-machine chezmoi data, never repo content: a fork
+          # must not inherit ids it cannot read, and a committed id is dead
+          # weight for anyone else.
+          if [ "$(mise x yq@4.54.3 -- yq '.services.litellm.keys' .chezmoidata/software.yaml)" != "null" ]; then
+            echo "ERROR: software.yaml carries litellm secret ids again" >&2
+            exit 1
+          fi
+          grep -Eq 'SM_VARS=\(\)' /tmp/litellm-up.sh || {
+            echo "ERROR: up.sh must render empty key arrays without data" >&2
+            exit 1; }
+          if grep -qE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-' /tmp/litellm-up.sh; then
+            echo "ERROR: up.sh carries a secret id without chezmoi data" >&2
+            exit 1
+          fi
+          # The mapping is exercised with synthetic ids: names and ids must
+          # reach the script in one order so it can pair them by index.
+          printf '%s' '{"litellm":true,"litellm_keys":{"NEARAI_API_KEY":"11111111-1111-4111-8111-111111111111","DEEPINFRA_API_KEY":"22222222-2222-4222-8222-222222222222","OPENROUTER_API_KEY":"33333333-3333-4333-8333-333333333333"}}' \
+            > /tmp/ovr-litellm-keys.json
+          chezmoi execute-template --source . \
+            --override-data-file /tmp/ovr-litellm-keys.json \
+            < private_dot_litellm/executable_up.sh.tmpl > /tmp/litellm-up-keys.sh
+          grep -Eq 'SM_VARS=\(DEEPINFRA_API_KEY NEARAI_API_KEY OPENROUTER_API_KEY *\)' \
+            /tmp/litellm-up-keys.sh || {
+            echo "ERROR: litellm_keys does not reach up.sh as SM_VARS" >&2
+            exit 1; }
+          grep -Eq 'SM_UUIDS=\(22222222-2222-4222-8222-222222222222 11111111-1111-4111-8111-111111111111 33333333-3333-4333-8333-333333333333 *\)' \
+            /tmp/litellm-up-keys.sh || {
+            echo "ERROR: litellm_keys does not reach up.sh as SM_UUIDS" >&2
+            exit 1; }
+          mise x shellcheck@0.12.0 -- shellcheck -x /tmp/litellm-up-keys.sh
+          # The hook reports a missing map, and stops once it is there.
+          grep -qF 'no [data] litellm_keys' \
+            /tmp/litellm-run_after_60_litellm.sh || {
+            echo "ERROR: litellm hook does not report a missing litellm_keys" >&2
+            exit 1; }
+          chezmoi execute-template --source . \
+            --override-data-file /tmp/ovr-litellm-keys.json \
+            < .chezmoiscripts/run_after_60_litellm.sh.tmpl \
+            > /tmp/litellm-hook-keys.sh
+          if grep -qF 'no [data] litellm_keys' /tmp/litellm-hook-keys.sh; then
+            echo "ERROR: litellm hook still warns with litellm_keys set" >&2
+            exit 1
+          fi
+
+          for pair in "LL_PORT=\"\${LITELLM_PORT:-4000}\"" \
+                      "DB_PORT=\"\${LITELLM_DB_PORT:-5433}\"" \
+                      "DB_CONTAINER=\"\${LITELLM_DB_CONTAINER:-litellm-db}\"" \
+                      "DB_IMAGE=\"\${LITELLM_DB_IMAGE:-postgres:16-alpine}\""; do
+            grep -qF "$pair" /tmp/litellm-up.sh || {
+              echo "ERROR: litellm up.sh is missing: ${pair}" >&2; exit 1; }
+          done
+
+          # The proxy config: every model group survives, names are unique, the
+          # aliases point at groups that exist, and the master key is an env ref.
+          chezmoi execute-template --source . \
+            < private_dot_litellm/private_config.yaml.tmpl > /tmp/litellm-config.yaml
+          models="$(sed -n 's/^  - model_name: "\(.*\)"$/\1/p' /tmp/litellm-config.yaml)"
+          if [ "$(printf '%s\n' "$models" | wc -l)" -ne 25 ]; then
+            echo "ERROR: expected 25 model groups in the litellm config" >&2; exit 1
+          fi
+          if [ -n "$(printf '%s\n' "$models" | sort | uniq -d)" ]; then
+            echo "ERROR: duplicate model_name entries in the litellm config" >&2
+            printf '%s\n' "$models" | sort | uniq -d >&2
+            exit 1
+          fi
+          for name in 'Near/GLM-5.3-Flash' 'DeepInfra/DeepSeek-V4-Pro' \
+                      'OpenRouter/GPT-6-Luna' 'OpenRouter/Claude-Sonnet-5.5'; do
+            grep -qxF "$name" <<< "$models" || {
+              echo "ERROR: litellm config lost the model group ${name}" >&2; exit 1; }
+          done
+          # No master key at all: the proxy authenticates nothing, and the
+          # permit flag is what lets litellm boot in that state.
+          if grep -qE '^  master_key:' /tmp/litellm-config.yaml; then
+            echo "ERROR: litellm config sets a master key again" >&2; exit 1
+          fi
+          grep -qx '  dangerously_permit_weak_or_unset_master_key: true' \
+            /tmp/litellm-config.yaml || {
+            echo "ERROR: litellm cannot boot keyless without the permit flag" >&2
+            exit 1
+          }
+          # Alias targets (right-hand side) must be real groups.
+          sed -n 's/^    "[^"]*": "\(.*\)"$/\1/p' /tmp/litellm-config.yaml \
+            | while read -r target; do
+                grep -qxF "$target" <<< "$models" || {
+                  echo "ERROR: alias points at unknown group ${target}" >&2
+                  exit 1
+                }
+              done
+          if grep -nE 'sk-[A-Za-z0-9]' /tmp/litellm-config.yaml; then
+            echo "ERROR: a literal key is in the litellm config" >&2; exit 1
+          fi
+
+          # The unit, rendered in both data states: the proxy is the tracked
+          # process (not a oneshot wrapper), and the keeper gate only exists
+          # when the machine actually has the keeper (`bws = true`).
+          must_have() { grep -Eq -- "$2" "$1" || {
+            echo "ERROR: $3" >&2; exit 1; }; }
+          must_not() { ! grep -Eq -- "$2" "$1" || {
+            echo "ERROR: $3" >&2; exit 1; }; }
+          render private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
+            /tmp/litellm-unit-nokeep.service
+          for p in '^Type=simple$' '^Restart=on-failure$' '^RestartSec=5$' \
+                   '^RuntimeDirectory=litellm-gateway$' \
+                   '^ExecStartPre=.*/\.litellm/up\.sh --prepare$' \
+                   'exec .*/\.litellm/\.venv/bin/litellm --config .* --port 4000' \
+                   '^User=' '^WantedBy=multi-user\.target$'; do
+            must_have /tmp/litellm-unit-nokeep.service "$p" \
+              "gateway unit missing/regressed: ${p}"
+          done
+          must_not /tmp/litellm-unit-nokeep.service 'bws-key\.service' \
+            'unit without bws data must not depend on the keeper'
+          must_not /tmp/litellm-unit-nokeep.service 'LoadCredential=' \
+            'unit without bws data must not load a keeper credential'
+          printf '{"litellm":true,"bws":true}' > /tmp/ovr-litellm-bws.json
+          chezmoi execute-template --source . \
+            --override-data-file /tmp/ovr-litellm-bws.json \
+            < private_dot_local/share/dotfiles/litellm-gateway.service.tmpl \
+            > /tmp/litellm-unit-keeper.service
+          must_have /tmp/litellm-unit-keeper.service '^Requires=bws-key\.service$' \
+            'keeper-enabled unit must require the keeper (queueing gate)'
+          must_have /tmp/litellm-unit-keeper.service '^After=.*bws-key\.service' \
+            'keeper-enabled unit must start after the keeper'
+          must_have /tmp/litellm-unit-keeper.service \
+            '^LoadCredential=bws-token:/run/bws-key/access-token$' \
+            'keeper-enabled unit must read the keeper token as a credential'
+          must_have /tmp/litellm-run_after_60_litellm.sh \
+            'etc/systemd/system/litellm-gateway\.service' \
+            'hook must install the unit into the system manager'
+          must_have /tmp/litellm-run_after_60_litellm.sh \
+            'restart --no-block' \
+            'hook must not block chezmoi apply while the keeper waits'
+          # A failed prisma generate must be retried on the next apply.
+          must_have /tmp/litellm-run_after_60_litellm.sh '\.prisma-ok-' \
+            'hook must stamp a successful prisma generate'
+          must_have /tmp/litellm-run_after_60_litellm.sh 'retries' \
+            'hook must say that a failed generate is retried'
+
+          # Gating: ignored without the data key, managed with it. Render both
+          # states here: this step runs before the shared ignore render, so it
+          # cannot borrow that file.
+          chezmoi execute-template < .chezmoiignore > /tmp/ignore-litellm-off
+          chezmoi execute-template --override-data-file /tmp/ovr-litellm.json \
+            < .chezmoiignore > /tmp/ignore-litellm-on
+          if ! grep -qx '\.litellm' /tmp/ignore-litellm-off; then
+            echo "ERROR: ~/.litellm should be ignored without litellm = true" >&2
+            exit 1
+          fi
+          if grep -qx '\.litellm' /tmp/ignore-litellm-on; then
+            echo "ERROR: ~/.litellm should NOT be ignored when litellm = true" >&2
+            exit 1
+          fi
+          if ! grep -qx '\.local/share/dotfiles/litellm-gateway.service' \
+              /tmp/ignore-litellm-off; then
+            echo "ERROR: the unit should be ignored without litellm = true" >&2
+            exit 1
+          fi
       - name: Render mise config, validate TOML, assert one owner per tool
         shell: bash   # -o pipefail for the sed pipelines below
         run: |

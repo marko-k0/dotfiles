@@ -35,6 +35,7 @@ newer one. Everything else happens inside chezmoi:
 |--------|------|
 | `run_once_before_00_packages.sh.tmpl` | distro packages from `software.yaml` (apt / pacman; lighter set on Raspbian) |
 | `run_after_15_warp_proxy.sh.tmpl` | Cloudflare WARP repo + package + proxy mode (only where data `warp_proxy = true`; every apply, so registering later is picked up) |
+| `run_after_60_litellm.sh.tmpl` | local model gateway venv + system unit, keeper-gated (data `litellm = true`) |
 | `run_after_05_mise.sh.tmpl` | `mise install --locked` + global symlinks + `kubectl-*` plugin links |
 | `run_once_after_00_tmux.sh` | TPM + tmux plugins |
 | `run_after_10_fish.sh` | Fisher + fish plugins, reconciled to `fish_plugins` when it drifts |
@@ -225,7 +226,8 @@ Handled inside the scripts/templates, no per-distro bootstrap needed:
 
 Some things belong on exactly one machine. Same rule as everywhere else in this
 repo: the files live in the source tree, and chezmoi data decides whether they
-are used. The WARP proxy is the first of these (currently on `ovh0` only).
+are used. Two today: the WARP proxy and the local model gateway (both `ovh0`
+only).
 
 ### WARP proxy
 
@@ -258,13 +260,252 @@ with `sudo pacman -Rns cloudflare-warp-bin`.
 Disable: set the key to `false`, apply, then `warp-cli --accept-tos disconnect`
 and remove the package.
 
+### Local model gateway (litellm)
+
+litellm on `127.0.0.1:4000` (port from `services.litellm.port`) in front of Near
+AI Cloud, DeepInfra and OpenRouter, so harnesses talk to one address instead of
+a provider directly:
+
+| Client wire | Endpoint | Why it matters |
+|---|---|---|
+| OpenAI chat | `/v1/chat/completions` | works against Near as-is |
+| OpenAI responses | `/v1/responses` | bridged to chat; Near's own shim rejects tool calls |
+| Anthropic messages | `/v1/messages` | bridged to chat; Near rejects `temperature` on Claude |
+
+Model ids are the dashed group names (`Near/GLM-5.3-Flash`,
+`DeepInfra/DeepSeek-V4-Pro`, `OpenRouter/GPT-6-Luna`, ...); the older spaced
+names still resolve through `router_settings.model_group_alias`.
+
+Enable it on a machine, then apply:
+
+```toml
+[data]
+litellm = true
+
+# upstream keys: env var name -> Bitwarden SM secret id
+[data.litellm_keys]
+NEARAI_API_KEY = "<sm-id>"
+DEEPINFRA_API_KEY = "<sm-id>"
+OPENROUTER_API_KEY = "<sm-id>"
+```
+
+The ids are per-machine data, not repo content: a fork must not inherit ids
+it cannot read, so `software.yaml` carries none. Add or rename a provider by
+editing that map; `up.sh` pairs names and ids for you (sorted by name), and
+the apply warns when the map is missing while `bws = true`.
+
+The apply renders `~/.litellm/config.yaml` (model list only, no credentials),
+builds `~/.litellm/.venv` from the pinned
+`litellm[proxy,extra-proxy]` version in `software.yaml`, generates
+`~/.litellm/db_password.txt` once (`0600`), and reconciles
+`litellm-gateway.service`. Installing the system unit
+needs sudo (membership of the `sudo` group or a NOPASSWD rule); without it the
+hook prints one line and leaves the rest of the apply intact.
+
+The unit is a SYSTEM unit (runs as your login user, installed into
+`/etc/systemd/system` by the hook) and the proxy is its **tracked** process:
+`Type=simple`, `Restart=on-failure`, so a crash is restarted instead of
+silently taking the gateway down. `ExecStartPre=up.sh --prepare` does the
+one-off work on every start: starts PostgreSQL in the `litellm-db` container
+on `127.0.0.1:5433` (spend logs), fetches the upstream keys, and
+writes the proxy environment (`0600`, tmpfs) to the unit's
+`RuntimeDirectory`; systemd then execs the proxy with exactly that
+environment.
+
+With the keeper enabled (`bws = true`) the unit also carries
+`Requires=bws-key.service` + `After=bws-key.service` and
+`LoadCredential=bws-token:/run/bws-key/access-token`, so its start job
+**queues** until the keeper is armed and the gateway starts by itself the
+moment the token is entered. `up.sh` then makes one `bws secret list` call and
+indexes the result by the ids from chezmoi data `litellm_keys` (SM allows
+duplicate names). Without `bws = true` the keeper lines are not rendered at
+all and the keys come from an env file, so `litellm = true` alone still works
+on a machine that never enrolled.
+
+The PostgreSQL password is generated per machine and never a fixed literal:
+`DATABASE_URL` and the container both use `db_password.txt`, so another local
+account cannot connect to the published loopback port with a known password.
+
+Enroll a machine (the keeper steps themselves are under *Attended secret
+keeper* above):
+
+```bash
+# in ~/.config/chezmoi/chezmoi.toml:
+#   [data]
+#   litellm = true
+#   bws = true
+#
+#   [data.litellm_keys]
+#   NEARAI_API_KEY = "<sm-id>"   # and the other two providers
+chezmoi apply                                # config + unit install/enable
+sudo systemd-tty-ask-password-agent --query  # arm the keeper; gateway starts
+```
+
+Without a keeper token `up.sh` still accepts an env file (`$LITELLM_ENV_FILE`,
+`~/.litellm/env`, `~/.omnigent/env`), so a machine that never enrolled can
+keep hand-editing `~/.omnigent/env` as before. (`NEARAI_API_KEY` and
+`OPENAI_API_KEY` are the same Near AI Cloud key.)
+
+The proxy does not authenticate: `config.yaml` sets no master key, so clients
+send no credential at all (jcode and omnigent use a fixed placeholder). That is
+only acceptable because the listener is `127.0.0.1`, and it costs three things:
+`/key/generate` and `/spend/logs` answer any local process without credentials,
+and spend rows are attributed to `litellm_proxy_master_key` rather than to a
+per-client key. Tag requests with `user` to keep them apart; litellm records it
+in the spend log's `end_user` column.
+
+Check it:
+
+```bash
+systemctl status litellm-gateway.service
+sudo journalctl -u litellm-gateway.service -n 30
+curl -s http://127.0.0.1:4000/v1/models | head -20
+```
+
+Disable: set `litellm = false`, apply (the config and unit asset become
+ignored), then `sudo systemctl disable --now litellm-gateway.service`,
+`sudo rm -f /etc/systemd/system/litellm-gateway.service`, `rm -rf ~/.litellm`
+(which also discards `db_password.txt`, so recreate the container if you keep
+it) and, if the spend logs are disposable, `docker rm -f litellm-db`.
+
 ## What's included
 
 - **Fish shell** - Vi mode, Tide prompt, fzf integration, git aliases
 - **Neovim** - LazyVim with the gruvbox-material theme, LSP, Copilot, codecompanion, DAP debugging
 - **Tmux** - Powerline status bar, vim-style navigation, clipboard integration
 - **Kitty** - Gruvbox Dark Soft theme, custom tab bar
+- **Unprivileged-userns sandbox support** - bubblewrap works under Ubuntu's AppArmor userns restriction, for sandboxed agents (`omnigent` `linux_bwrap`, `ai-jail`); see [Unprivileged userns / bwrap](#unprivileged-userns--bwrap)
 - **Ops tooling** - cluster/service debugging (`istioctl`, `k9s`, `stern`, `grpcurl`, `dlv`, `crane`, `kubebuilder`, `yq`, ...), policy/validation (`trivy`, `kubeconform`, `kube-score`, `pluto`, `sloth`), and host diagnostics (`btop`, `ncdu`, `fio`, `tcpdump`, `mtr`, `nmap`, `strace`, `iotop`, `bpftrace`, `perf`, `sysstat`), plus remote access (`mosh`, `tailscale`)
+
+### Unprivileged userns / bwrap
+
+Ubuntu 24.04+ ships `kernel.apparmor_restrict_unprivileged_userns=1`, under
+which `bwrap` fails with `setting up uid map: Permission denied`. That breaks
+sandboxed agents that delegate to bubblewrap (`omnigent` `os_env.sandbox:
+linux_bwrap`, `ai-jail`).
+
+`.chezmoiscripts/run_onchange_36_userns_sandbox.sh` fixes this without
+globally weakening AppArmor: it installs the distro's reference
+`bwrap-userns-restrict` profile (from the `apparmor-profiles` package,
+`bubblewrap` and `apparmor-profiles` are in `packages.debian`) and reloads it,
+preferring an already-present profile if one exists. The restriction stays
+enabled; `unshare --user --map-root-user` outside AppArmor still fails. Only
+if the functional probe (`bwrap --ro-bind / / --dev /dev true`) still fails
+does the hook fall back to `kernel.apparmor_restrict_unprivileged_userns=0`
+in `/etc/sysctl.d/90-allow-userns.conf`, logging that loudly.
+
+Verify:
+
+```bash
+bwrap --ro-bind / / --dev /dev true && echo bwrap-ok
+sysctl kernel.apparmor_restrict_unprivileged_userns   # stays 1
+sudo aa-status | grep bwrap                           # profile loaded
+# hook is idempotent; second run only logs a no-op:
+sudo bash .chezmoiscripts/run_onchange_36_userns_sandbox.sh
+```
+
+### Running jcode inside the sandbox
+
+`~/.local/bin/jcode-sandbox` wraps jcode in `bwrap` so the tools it runs see a
+small, explicit filesystem instead of the whole home directory.
+
+The wrapper covers the whole process tree, not just the CLI. jcode runs tools in
+whichever process owns the agent: `jcode run` builds an in-process agent, an
+interactive session uses the daemon, and an ACP client gets a daemon spawned for
+it. Sandboxing only one of those would confine the UI and leave tool execution
+on the host, so every entry point goes through the wrapper and the daemon is a
+child of the sandboxed process.
+
+In fish, `jcode` itself is the sandboxed form (see
+`private_fish/functions/jcode.fish`), because the daemon is spawned by whichever
+client starts first: a single un-sandboxed `jcode` would leave every later
+session attached to a host daemon. Host-level work is the explicit exception.
+
+```bash
+jcode                             # interactive, sandboxed, from under ~/Dev
+jcode run "..."                   # one-shot, sandboxed
+jcode acp ...                     # ACP adapter, e.g. for omnigent
+jcode-sandbox --status            # what the sandbox can see
+JCODE_HOST=1 jcode ...            # host: dotfiles, systemd, package work
+JCODE_HOST=1 jcode update         # updates only work outside the sandbox
+```
+
+Mount list, which is the whole policy:
+
+| Path | Mode | Why |
+|---|---|---|
+| `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
+| `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
+| `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
+| `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
+| `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
+
+Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
+`$HOME` (it holds no copy), only for what a tool writes into it, which is why it
+is capped at 512 MiB (`JCODE_SANDBOX_HOME_SIZE`, iec units) and why the language
+caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
+files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
+secrets. The environment is cleared too, so a key exported in your shell does
+not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
+The cache is bound from `~/.cache/jcode-sandbox`, deliberately outside the
+sandbox-writable state directory: anything under `$STATE` can be replaced by a
+session, and a symlink left at a bind source would make the next launch mount
+whatever it points at. The wrapper additionally refuses symlinks at every bind
+source, so a swapped path stops startup instead of exposing the real `$HOME`.
+The cwd must be under the workspace, so a session cannot be started in a
+directory the sandbox does not mount.
+
+With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
+ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
+workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle with
+`os_env.sandbox` is the supported path there. Do not configure both.
+
+What this does not do: it does not namespace the network (the agent has to reach
+the model gateway), so it is write, read and environment containment, not egress
+control. It shares the host kernel, so it is not a boundary against a kernel
+exploit.
+
+jcode is pinned in `software.yaml` like every other tool, but through the
+`http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
+large `.bin`, and mise's `github` backend makes shims from archive member names,
+so it can never produce a `jcode` command. `rename_exe = "jcode"` renames the
+launcher (it finds its `.bin` through its own resolved path), `filter_bins` keeps
+that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
+`./lock.sh` records a digest per platform.
+
+## The local gateway profile
+
+Where the litellm gateway exists (`litellm = true` makes `~/.litellm/config.yaml`
+appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` writes a
+`[providers.litellm]` block into `~/.jcode/config.toml` when there is none yet,
+and never touches the file otherwise: jcode rewrites that file on its own
+(model choice, update checks, hotkeys), so it is owned by jcode, not chezmoi.
+
+The gateway does not authenticate, so `api_key` is an empty string. jcode
+refuses a provider with no key field at all, but accepts an empty one, which
+keeps every secret out of a file chezmoi or a fork might read. Only the default
+group is listed; pick the rest from the gateway with `/model`, or refresh the
+catalog with `/model refresh`.
+
+The pin only holds if jcode does not replace itself: release builds default to
+`--auto-update` on startup, which would overwrite the pinned binary. Turn that
+off once in jcode's own config (jcode rewrites that file, so chezmoi does not
+manage it):
+
+```toml
+# ~/.jcode/config.toml
+[features]
+check_updates = false
+```
+
+To bump jcode, change the version in `.chezmoidata/software.yaml`, run
+`./lock.sh`, and `chezmoi apply`. If a machine still has the old
+`curl | bash` install in `~/.local/bin/jcode`, delete it so the mise shim is the
+only `jcode`.
+
+The wrapper passes `--no-update` as well, so nothing updates from inside the
+sandbox, where the install tree is read-only.
 
 ### Neovim plugins
 
@@ -602,6 +843,7 @@ dotfiles/
 │   │                                # .chezmoidata/software.yaml
 │   ├── run_once_before_*.sh[.tmpl]  # distro packages
 │   ├── run_after_15_warp_proxy.sh.tmpl # WARP proxy (every apply; data warp_proxy)
+│   ├── run_after_60_litellm.sh.tmpl # model gateway venv + system unit (data litellm)
 │   ├── run_after_05_mise.sh.tmpl    # mise install --locked + links + kubectl-*
 │   ├── run_once_after_*.sh          # TPM, Fisher, nvim plugins, Claude, VPNs
 │   └── run_onchange_*.sh            # login shell
@@ -615,9 +857,14 @@ dotfiles/
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
+├── private_dot_local/
+│   └── share/dotfiles/              # ~/.local/share/dotfiles/ (system-unit
+│                                    # assets installed into /etc by hooks)
+├── private_dot_litellm/             # ~/.litellm/ (data litellm: config + up.sh)
 ├── private_dot_ssh/
 │   └── executable_rc                # ~/.ssh/rc (SSH agent forwarding)
-└── .chezmoiignore                   # Exclusions (templated: .vimrc only on Raspbian)
+└── .chezmoiignore                   # Exclusions (templated: .vimrc on Raspbian,
+                                     # gated services without their data key)
 ```
 
 ### Chezmoi naming conventions
@@ -728,6 +975,98 @@ paths, not the `encrypted_` source name:
 There is no `warn` template function, so emit the warning from a `run_after_*.sh`
 hook. `chezmoi apply -x encrypted` also works but skips every encrypted entry
 silently.
+
+### Bitwarden SM machine token keeper (`bws-key.service`)
+
+The keeper and the services that depend on it install **system** units, so the
+hook needs sudo (membership of the `sudo` group or a NOPASSWD rule). Without it
+the hook prints one actionable line and the rest of the apply still lands.
+
+The CLI has no region detection: it talks to the US hosts by default, and
+`BWS_SERVER_URL` points **both** api and identity at one host, which cannot
+express the EU cloud (`identity.bitwarden.eu` vs `api.bitwarden.eu`). chezmoi
+therefore manages `~/.config/bws/config` (only on machines with `bws = true`):
+
+```toml
+[data]
+bws_server_api = "https://api.bitwarden.eu"          # EU cloud
+bws_server_identity = "https://identity.bitwarden.eu"
+```
+
+Unset means the US defaults. Do not run `bws config …` by hand on a managed
+machine: the next apply overwrites it.
+
+`bws` also keeps per-token profiles: with a token in the environment it looks
+up a profile named after the token's access-token id, and only falls back to
+`default` when that profile is absent. Because this file is managed, only
+`default` ever exists. A manual `bws config …` that adds a token-named profile
+is reverted by the next apply.
+
+Service secrets (provider API keys for the local gateway and credential proxy)
+never live in a file at rest. The machine holds the Bitwarden SM **machine
+access token** only in tmpfs, entered by a human once per boot. Designed for
+headless remote VMs over SSH, but nothing prevents it on a desktop:
+
+- `bws-key.service` (system unit; shipped as an asset in
+  `~/.local/share/dotfiles/` and installed root-owned into
+  `/etc/systemd/system/` by its hook when chezmoi data `bws = true`)
+  starts into `activating` and raises a system password request. Answer it
+  over SSH (the primary path):
+
+  ```bash
+  sudo systemd-tty-ask-password-agent --query
+  # Bitwarden SM machine access token: <paste token>
+  ```
+
+  New SSH sessions also see a broadcast notice while the request is pending.
+  On a machine with a physical console the same request is answered there
+  instead; nothing differs.
+- Once armed, the token sits at `/run/bws-key/access-token` (0600, root,
+  tmpfs) and is gone at the next reboot. `bws` has no token-file option, so
+  consumers pass it through the environment, e.g.
+  `BWS_ACCESS_TOKEN="$(cat /run/bws-key/access-token)" bws secret get <uuid>`
+  (`bws --access-token` takes the value itself, not a path).
+- Services that need secrets declare `Requires=bws-key.service` +
+  `After=bws-key.service`. Their start jobs **queue** while the keeper waits
+  (`TimeoutStartSec=0` is deliberate), so an unattended reboot neither hangs
+  nor starts anything secret-dependent: queued services start by themselves
+  the moment the key is entered, from whichever session armed it.
+- Restarts of an already-armed keeper skip the prompt (the arm script is
+  idempotent and the runtime directory survives restarts within one boot),
+  while an explicit `systemctl stop` removes the runtime directory: stopping
+  the keeper therefore disarms the machine and dependents wait for a fresh
+  key entry.
+
+Enable on a machine (remote VM or localhost, same steps):
+
+```toml
+[data]
+bws = true
+```
+
+then apply and arm via the SSH command above.
+
+To disable on a machine, remove the `bws` key and apply, then clean up the
+installed copies: they live outside `$HOME`, so chezmoi cannot remove them,
+and an already-armed keeper keeps running until it is stopped (removing the
+data key only stops chezmoi managing the assets):
+
+```bash
+sudo systemctl disable --now bws-key.service
+sudo rm -f /etc/systemd/system/bws-key.service /usr/local/sbin/bws-key-arm
+sudo systemctl daemon-reload
+sudo rm -rf /run/bws-key
+```
+
+After that the token is gone and every dependent is gated off again. A reboot
+alone also clears the tmpfs token, but the installed unit would still start
+and prompt at the next boot, so run the commands above if you meant to
+disarm the machine.
+
+Trust model, stated plainly: no TPM on these VMs, so this defends against
+plaintext-at-rest and against unattended secret use, not against root (root
+can always read tmpfs). Same trust level as the sudo model; strictly less
+exposure than a 0600 file on disk.
 
 ## Troubleshooting
 

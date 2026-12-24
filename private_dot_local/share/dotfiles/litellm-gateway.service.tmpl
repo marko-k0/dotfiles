@@ -1,0 +1,54 @@
+[Unit]
+Description=Local litellm model gateway with PostgreSQL backend
+Documentation=file://{{ .chezmoi.homeDir }}/.litellm/config.yaml
+{{- if and (hasKey . "bws") .bws }}
+# Requires=, not Wants=, is the whole gate: the keeper holds the Bitwarden SM
+# machine token in tmpfs and waits for a human once per boot, and this unit's
+# start job QUEUES behind it. An unattended boot therefore never starts the
+# gateway without upstream credentials, and never fails either: it starts by
+# itself the moment the token is entered. Machines without the keeper render
+# this block out and read upstream keys from an env file instead.
+Requires=bws-key.service
+After=bws-key.service network-online.target docker.service
+Wants=network-online.target docker.service
+{{- else }}
+# No keeper on this machine (chezmoi data `bws` unset): upstream keys come from
+# an env file, so there is nothing to wait for beyond network and docker.
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+{{- end }}
+
+[Service]
+# The proxy itself is the tracked process, so a crash is visible to systemd and
+# retried. Everything that must happen before it starts (database container,
+# key fetch, environment file) lives in up.sh --prepare, which systemd runs as
+# a fresh ExecStartPre on every start and restart.
+Type=simple
+Restart=on-failure
+RestartSec=5
+User={{ .chezmoi.username }}
+Environment=PYTHONUNBUFFERED=1
+# tmpfs owned by the unit's user: holds the prepared environment (0600) for the
+# lifetime of the start, nothing at rest.
+RuntimeDirectory=litellm-gateway
+RuntimeDirectoryMode=0700
+{{- if and (hasKey . "bws") .bws }}
+# The keeper keeps the token root-only in tmpfs. systemd reads it as root and
+# hands this unit a read-only copy at $CREDENTIALS_DIRECTORY/bws-token, so the
+# gateway can fetch provider keys without the token ever sitting in a file the
+# unit's user could read, or on a command line.
+LoadCredential=bws-token:/run/bws-key/access-token
+{{- end }}
+ExecStartPre={{ .chezmoi.homeDir }}/.litellm/up.sh --prepare
+# `set -a` exports everything in the prepared file before exec, so the keys
+# reach the proxy and nothing else. -e/-u make a missing file a hard failure.
+ExecStart=/bin/bash -c 'set -euo pipefail; set -a; . "$RUNTIME_DIRECTORY/env"; set +a; exec {{ .chezmoi.homeDir }}/.litellm/.venv/bin/litellm --config {{ .chezmoi.homeDir }}/.litellm/config.yaml --port {{ .services.litellm.port }} --host 127.0.0.1'
+TimeoutStartSec=300
+TimeoutStopSec=30
+# Cheap hardening: the proxy runs as the login user and needs its home for the
+# venv, config and log, so ProtectHome/ProtectSystem would break it.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

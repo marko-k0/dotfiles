@@ -1,0 +1,179 @@
+#!/bin/bash
+# Run jcode inside a bwrap sandbox.
+#
+# jcode runs tools in whichever process owns the agent: `jcode run` builds an
+# in-process agent, an interactive session uses the daemon, and an ACP client
+# gets a daemon spawned for it. Confining only one of those would be theatre, so
+# this wrapper puts the WHOLE process tree in the sandbox, daemon included:
+# every jcode entry point goes through it and no jcode process runs outside.
+#
+#   jcode-sandbox                  # interactive session, sandboxed tools
+#   jcode-sandbox acp ...          # ACP adapter for omnigent
+#   jcode-sandbox run "..."        # one-shot; the agent is in this process
+#   jcode-sandbox --status         # what the sandbox can see
+#
+# What it can reach:
+#   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
+#   - the toolchain, read-only (~/.local/bin, ~/.local/share/mise, ~/.gitconfig)
+#   - its own state, read-write (sessions, socket), separate from ~/.jcode
+#   - a host cache directory as ~/.cache, which it cannot rename
+#   - ~/.jcode/config.toml, read-only, for the providers and models you already
+#     configured (it holds the local gateway key, which is loopback-only)
+#   - /usr, /etc, /dev, /proc
+# Everything else in $HOME is an empty tmpfs: no ~/.ssh, no ~/.config/jcode env
+# files, no ~/.jcode history or account pool, no ~/.omnigent and no fish
+# secrets. The environment is cleared too, so a key exported in your shell does
+# not travel into the sandbox; name what you need in
+# JCODE_SANDBOX_ENV_PASSTHROUGH.
+#
+# The network is shared on purpose: the agent has to reach the model gateway.
+# This sandbox contains writes, file reads and inherited environment, not egress.
+# See the README for what that does and does not buy.
+set -euo pipefail
+
+WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
+STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+JHOME="$STATE/home"
+RUN="$STATE/run"
+# Language caches live outside $STATE on purpose. $STATE is mounted read-write
+# inside the sandbox, so anything under it can be replaced by a session, and a
+# symlink left at a bind source makes the next launch mount whatever it points
+# at (replace $STATE/cache with a link to $HOME and the real home appears at
+# ~/.cache). A directory the sandbox cannot reach cannot be swapped that way;
+# the wrapper still refuses symlinks as defence in depth.
+CACHE="${JCODE_SANDBOX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/jcode-sandbox}"
+# The tmpfs that hides $HOME holds no copy of it (it starts empty), but what a
+# tool writes there costs RAM: language caches go to $CACHE on disk, outside the
+# sandbox-writable state, and the rest is capped so a runaway write fails with
+# ENOSPC instead of eating half the machine's memory.
+HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
+
+die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
+
+# Resolve the real binary, not a launcher. mise shims are symlinks to mise
+# itself, so `readlink -f` on one would hand bwrap `mise` and jcode's flags
+# would be rejected; in that case ask mise for the installed path. The pinned
+# tool is installed by the mise hook, so this is the normal path once jcode is
+# in software.yaml. JCODE_SANDBOX_BIN overrides resolution (scratch installs).
+resolve_jcode() {
+    local candidate
+    if [ -n "${JCODE_SANDBOX_BIN:-}" ]; then
+        readlink -f "$JCODE_SANDBOX_BIN"
+        return 0
+    fi
+    candidate="$(command -v jcode || true)"
+    if [ -n "$candidate" ] && [ "$(basename "$(readlink -f "$candidate")")" = mise ]; then
+        candidate="$(mise which jcode 2>/dev/null | tail -1)"
+    fi
+    if [ -n "$candidate" ]; then
+        readlink -f "$candidate"
+    fi
+}
+JCODE_BIN="$(resolve_jcode)"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] ||
+    die "jcode not found (mise installs the pinned version: chezmoi apply)"
+JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+[ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
+
+# Mounts that only exist on some machines must not abort every session.
+OPTIONAL_RO=()
+if [ -e "$HOME/.gitconfig" ]; then
+    OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
+fi
+# The toolchain mounts are optional for the same reason: a home without them (a
+# minimal box, or a scratch HOME in a test) must not become a bwrap abort.
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
+    if [ -e "$d" ]; then
+        OPTIONAL_RO+=(--ro-bind "$d" "$d")
+    fi
+done
+# Providers come from the host's config.toml when it exists. A machine that has
+# never run jcode has none yet, and bwrap aborts on a missing bind source. This
+# one is expanded after the $STATE bind: a later mount over a parent path would
+# shadow an earlier one, leaving the empty placeholder visible instead.
+CONFIG_RO=()
+if [ -r "$HOME/.jcode/config.toml" ]; then
+    CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
+fi
+
+sandbox() {
+    local env_args=(
+        --setenv HOME "$HOME"
+        --setenv PATH "$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
+        --setenv TERM "${TERM:-dumb}"
+        --setenv JCODE_HOME "$JHOME"
+        --setenv JCODE_RUNTIME_DIR "$RUN"
+    )
+    # Cleared environment: the sandbox gets only the names listed here, so an
+    # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
+    local name
+    for name in LANG LC_ALL TZ ${JCODE_SANDBOX_ENV_PASSTHROUGH:-}; do
+        [ -n "${!name:-}" ] && env_args+=(--setenv "$name" "${!name}")
+    done
+    bwrap \
+        --clearenv \
+        "${env_args[@]}" \
+        --ro-bind /usr /usr \
+        --ro-bind /etc /etc \
+        --symlink usr/bin /bin \
+        --symlink usr/lib /lib \
+        --symlink usr/lib64 /lib64 \
+        --symlink usr/sbin /sbin \
+        --dev /dev \
+        --proc /proc \
+        --tmpfs /tmp \
+        --tmpfs /run \
+        --size "$HOME_TMPFS_BYTES" \
+        --tmpfs "$HOME" \
+        --bind "$CACHE" "$HOME/.cache" \
+        "${OPTIONAL_RO[@]}" \
+        --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
+        --bind "$STATE" "$STATE" \
+        "${CONFIG_RO[@]}" \
+        --bind "$WORKSPACE" "$WORKSPACE" \
+        --chdir "$PWD" \
+        --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
+        -- "$@"
+}
+
+prepare_state() {
+    # A sandboxed session can rewrite anything under $STATE (it is writable
+    # there), so a later launch must not trust the shape it finds: a symlink at
+    # one of these paths would make bwrap bind whatever it points at. That is
+    # how a session could hand the next one the real $HOME as ~/.cache.
+    local p
+    # $JHOME/config.toml is included on purpose: it is created below with a
+    # redirect, and a dangling symlink there would make the host-side shell
+    # create the link target outside the workspace instead. -L catches dangling
+    # links, which -e does not.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml"; do
+        if [ -L "$p" ]; then
+            die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
+        fi
+    done
+    mkdir -p "$JHOME" "$RUN" "$CACHE"
+    chmod 0700 "$STATE" "$JHOME" "$RUN"
+    # Placeholder only: the host's config.toml, when there is one, is
+    # bind-mounted over it read-only, so nothing inside can rewrite provider
+    # settings. Without a host config the sandbox still starts, providerless.
+    if [ ! -e "$JHOME/config.toml" ] && [ ! -L "$JHOME/config.toml" ]; then
+        (umask 077 && : > "$JHOME/config.toml")
+    fi
+}
+
+if [ "${1:-}" = "--status" ]; then
+    prepare_state
+    printf 'binary: %s\nworkspace: %s\nstate: %s\n' "$JCODE_BIN" "$WORKSPACE" "$STATE"
+    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo'
+    exit 0
+fi
+
+# Refuse a working directory the sandbox cannot mount, instead of letting bwrap
+# fail with a bare chdir error.
+case "$PWD" in
+    "$WORKSPACE"|"$WORKSPACE"/*) ;;
+    *) die "cwd $PWD is outside the sandbox workspace $WORKSPACE (set JCODE_SANDBOX_WORKSPACE to widen it)" ;;
+esac
+
+prepare_state
+sandbox "$JCODE_BIN" --no-update "$@"
