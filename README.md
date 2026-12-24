@@ -434,7 +434,7 @@ Mount list, which is the whole policy:
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig` (if present) | ro | the toolchain |
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
-| `~/.cache` | rw | `$STATE/cache` on disk, so builds do not fill RAM |
+| `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
 
 Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
@@ -444,6 +444,11 @@ caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
 files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
 secrets. The environment is cleared too, so a key exported in your shell does
 not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
+The cache is bound from `~/.cache/jcode-sandbox`, deliberately outside the
+sandbox-writable state directory: anything under `$STATE` can be replaced by a
+session, and a symlink left at a bind source would make the next launch mount
+whatever it points at. The wrapper additionally refuses symlinks at every bind
+source, so a swapped path stops startup instead of exposing the real `$HOME`.
 The cwd must be under the workspace, so a session cannot be started in a
 directory the sandbox does not mount.
 
