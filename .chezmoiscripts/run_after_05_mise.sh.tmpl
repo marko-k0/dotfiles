@@ -211,6 +211,12 @@ if [ -n "$go_bin" ] && [ "$(env -u GOPATH "$go_bin" env GOPATH 2>/dev/null)" != 
     fi
 fi
 
+# fish adds $GOPATH/bin to PATH only when the directory exists, and Go creates
+# it on the first `go install`. Without this, a fresh machine has the install
+# target on no PATH at all, and the first binary lands somewhere the shell only
+# finds after a restart.
+mkdir -p "${go_want}/bin"
+
 {{- with .mise.kubectl_plugin_links }}
 for pair in {{ range $target, $source := . }}{{ printf "%q " (printf "%s:%s" $target $source) }}{{ end }}; do
     link_kubectl_plugin "${pair%%:*}" "${pair#*:}"

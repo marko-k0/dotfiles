@@ -736,7 +736,8 @@ variables or mise's `[env]`, and the mise hook therefore runs
 `go env -w GOPATH=$HOME/Dev/go`, writing `~/.config/go/env` (Go's own interface,
 left unmanaged) where every invocation reads it. `GOBIN` is not written there, so
 installed programs fall back to `$GOPATH/bin`, which is the directory fish puts
-on `PATH`.
+on `PATH`; the same hook creates it, because fish skips a PATH entry that does not
+exist yet and Go only creates it on the first `go install`.
 
 **Exception: a mise-activated shell.** Activation puts mise's shims *and* its own
 `GOPATH`/`GOBIN` exports (`<mise install>/packages` and `<mise install>/bin`)
