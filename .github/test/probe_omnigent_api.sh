@@ -91,7 +91,10 @@ trap 'rm_session; rm -rf "$work"' EXIT
 
 auth=()
 if [ -n "${OMNIGENT_TOKEN:-}" ]; then
-    auth=(-H "Authorization: Bearer ${OMNIGENT_TOKEN}")
+    # argv is world readable through /proc/<pid>/cmdline, so the token goes in a
+    # file inside the 0700 work dir and curl reads the header from there.
+    printf 'Authorization: Bearer %s\n' "$OMNIGENT_TOKEN" > "$work/auth_header"
+    auth=(-H "@$work/auth_header")
 fi
 
 # code METHOD PATH [BODY] -> prints the HTTP status, body lands in $body_file

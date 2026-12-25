@@ -94,8 +94,15 @@ PY
 )"
         fi
         auth_args=()
+        auth_file=""
         if [ -n "$token" ]; then
-            auth_args=(-H "Authorization: Bearer ${token}")
+            # Hand the header over in a private file instead of argv:
+            # /proc/<pid>/cmdline is world readable, so `-H "Authorization:
+            # Bearer ..."` would leak a reusable session token to every local
+            # user for the lifetime of the request. mktemp creates it 0600.
+            auth_file="$(mktemp)"
+            printf 'Authorization: Bearer %s\n' "$token" > "$auth_file"
+            auth_args=(-H "@${auth_file}")
         fi
         body_file="$(mktemp)"
         agents_code="$(curl -s -o "$body_file" -w '%{http_code}' --max-time 2 \
@@ -104,7 +111,7 @@ PY
         if [ "$agents_code" = "200" ]; then
             agents_json="$(cat "$body_file")"
         fi
-        rm -f "$body_file"
+        rm -f "$body_file" "$auth_file"
         case "$agents_code" in
             200)
                 missing=""
