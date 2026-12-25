@@ -669,9 +669,10 @@ flowchart LR
 
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
-subdomains, or a bare `*` for any public host or address). It ships with the
-engines jcode's own web tools use, and an empty or missing list refuses
-everything. The address check is what makes the list worth having: a name that
+subdomains, or a bare `*` for any public host or address). It ships as a bare
+`*`, because a policy that has to be edited before a session can open a link
+costs more than it saves, and an empty or missing list still refuses
+everything. The address check is what makes the door worth having at all: a name that
 resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or IPv6 ULA is refused, so
 an allowlisted name cannot be used to reach the loopback services the namespace
 just closed. That holds for
@@ -681,11 +682,13 @@ was named or written as a literal in either address family. Every decision goes
 to `~/.local/state/jcode-sandbox/run/net-egress.log` with the session, host,
 address and byte counts.
 
-What a session loses: `git clone`, `gh`, package installs and any remote MCP
-server unless their hosts are in the allowlist and the client honours
-`HTTPS_PROXY`. `JCODE_SANDBOX_NETWORK=shared` puts the box back in the host
-namespace for the case "is the sandbox or the network in the way"; it is a
-debugging switch, not a mode to live in.
+What a session loses, even with `*`: anything that is not HTTPS on port 443
+(plain `http://` mirrors, `git://`, ssh remotes), and any client that ignores
+`HTTPS_PROXY` and opens its own sockets, since the namespace has no route of its
+own. `git clone` over https, `gh` and registry installs do work through the
+door. `JCODE_SANDBOX_NETWORK=shared` puts the box back in the host namespace for
+the case "is the sandbox or the network in the way"; it is a debugging switch,
+not a mode to live in.
 
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
