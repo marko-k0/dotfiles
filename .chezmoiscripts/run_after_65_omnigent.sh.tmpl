@@ -60,30 +60,51 @@ if [ -d "$AGENTS_DIR" ]; then
     if [ -n "$agent_args" ]; then
         # A server already started with these flags answers too, so ask it which
         # agents it has instead of assuming a running server means they are
-        # missing.
+        # missing. The status decides the branch, not the body: with accounts
+        # mode on (OMNIGENT_AUTH_ENABLED) this endpoint answers 401 and a body
+        # check would misread that as "no server".
         PORT="{{ .services.omnigent.port }}"
-        agents_json="$(curl -sf --max-time 2 "http://127.0.0.1:${PORT}/v1/agents?limit=200" || true)"
-        if [ -z "$agents_json" ]; then
-            log "sandboxed profiles are registered at server start:"
-            log "  omni server --background${agent_args}"
-        else
-            missing=""
-            for dir in "$AGENTS_DIR"/*/; do
-                [ -f "${dir}config.yaml" ] || continue
-                name="$(basename "$dir")"
-                case "$agents_json" in
-                    *"\"${name}\""*) ;;
-                    *) missing="${missing} ${name}" ;;
-                esac
-            done
-            if [ -z "$missing" ]; then
-                log "sandboxed profiles registered on the running server"
-            else
-                warn "the running server has no agent for:${missing}"
-                log "restart it to load them:"
-                log "  omni server stop && omni server --background${agent_args}"
-            fi
+        body_file="$(mktemp)"
+        agents_code="$(curl -s -o "$body_file" -w '%{http_code}' --max-time 2 \
+            "http://127.0.0.1:${PORT}/v1/agents?limit=200" || true)"
+        agents_json=""
+        if [ "$agents_code" = "200" ]; then
+            agents_json="$(cat "$body_file")"
         fi
+        rm -f "$body_file"
+        case "$agents_code" in
+            200)
+                missing=""
+                for dir in "$AGENTS_DIR"/*/; do
+                    [ -f "${dir}config.yaml" ] || continue
+                    name="$(basename "$dir")"
+                    case "$agents_json" in
+                        *"\"${name}\""*) ;;
+                        *) missing="${missing} ${name}" ;;
+                    esac
+                done
+                if [ -z "$missing" ]; then
+                    log "sandboxed profiles registered on the running server"
+                else
+                    warn "the running server has no agent for:${missing}"
+                    log "restart it to load them:"
+                    log "  omni server stop && omni server --background${agent_args}"
+                fi
+                ;;
+            401|403)
+                # Accounts mode makes the agent list private, so the hook cannot
+                # tell which profiles are loaded. Say that instead of pretending
+                # a fresh start is needed.
+                log "the running server requires authentication, so its agents were not checked"
+                log "log in once (omni login http://127.0.0.1:${PORT}), then re-run chezmoi apply"
+                log "the flags a restart has to keep:"
+                log "  omni server --background${agent_args}"
+                ;;
+            *)
+                log "sandboxed profiles are registered at server start:"
+                log "  omni server --background${agent_args}"
+                ;;
+        esac
     fi
 fi
 
