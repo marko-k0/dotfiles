@@ -167,8 +167,6 @@ packages:
     - fish
     - tmux
     - git
-    # GitHub CLI: distro package, so `gh` is on PATH inside the sandbox too
-    # (/usr is mounted read-only there). Not in the archive on Raspbian.
     - gh
     - curl
     - powerline
@@ -224,7 +222,6 @@ packages:
     - fish
     - tmux
     - git
-    # GitHub CLI (Arch package name).
     - github-cli
     - curl
     - powerline
