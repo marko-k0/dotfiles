@@ -602,6 +602,7 @@ Mount list, which is the whole policy:
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
+| `/run/jcode-sandbox/*.sock`, one per door | ro | the network it is allowed to have, see below |
 
 Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
 `$HOME` (it holds no copy), only for what a tool writes into it, which is why it
@@ -623,10 +624,64 @@ ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
 workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle with
 `os_env.sandbox` is the supported path there. Do not configure both.
 
-What this does not do: it does not namespace the network (the agent has to reach
-the model gateway), so it is write, read and environment containment, not egress
-control. It shares the host kernel, so it is not a boundary against a kernel
-exploit.
+What this does not do: it shares the host kernel, so it is not a boundary against
+a kernel exploit. The network is a namespace of its own, covered next.
+
+### The network inside the sandbox
+
+The sandbox has no address, no route and no resolver. What it has instead is one
+relayed unix socket per door, each mounted individually, and a `gost` process in
+the box that turns each socket back into the loopback port the tool expects.
+Nothing else on the host loopback is reachable, and there is no way to reach a
+name at all except through the one door that is a proxy.
+
+```mermaid
+flowchart LR
+  subgraph SB["sandbox: own netns, only lo"]
+    J["jcode / agent"]
+    S1["gost :4000"]
+    S2["gost :3128"]
+  end
+
+  subgraph HS["host netns"]
+    K1["llm.sock"]
+    K3["web.sock"]
+    L["litellm :4000"]
+    P["egress proxy<br/>host allowlist<br/>address guard, 443 only"]
+    OM["omnigent :6767"]
+    OT["rest of loopback"]
+    NET["internet"]
+  end
+
+  J -->|"model calls"| S1 --> K1 --> L
+  J -->|"web tools via HTTPS_PROXY"| S2 --> K3 --> P -->|"allowlisted hosts"| NET
+  L --> NET
+  J -.->|"closed"| OM
+  J -.->|"closed"| OT
+  J -.->|"no DNS, no direct route"| NET
+```
+
+| Door | What it is |
+|---|---|
+| `127.0.0.1:4000` | the model gateway, always on, so the agent can still think |
+| `127.0.0.1:3128` | `jcode-sandbox-egress`: CONNECT only, port 443 only, host allowlist, and the name is resolved on the host with the answer checked before connecting |
+| `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port |
+
+The internet is therefore not "on" or "off": it is the list in
+`~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
+subdomains). It ships with the engines jcode's own web tools use, and an empty
+or missing list refuses everything. The address check is what makes the list
+worth having: a name that resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or
+IPv6 ULA is refused, so an allowlisted name cannot be used to reach the loopback
+services the namespace just closed. Every decision goes to
+`~/.local/state/jcode-sandbox/run/net-egress.log` with the session, host,
+address and byte counts.
+
+What a session loses: `git clone`, `gh`, package installs and any remote MCP
+server unless their hosts are in the allowlist and the client honours
+`HTTPS_PROXY`. `JCODE_SANDBOX_NETWORK=shared` puts the box back in the host
+namespace for the case "is the sandbox or the network in the way"; it is a
+debugging switch, not a mode to live in.
 
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a

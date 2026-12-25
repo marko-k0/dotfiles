@@ -1,0 +1,20 @@
+# Hosts the jcode-sandbox egress door may reach.
+#
+# The sandbox has no network of its own: the internet reaches it as one
+# CONNECT-only proxy, and this list is what that proxy allows. Matching is
+# exact, so `bing.com` does not cover `www.bing.com`; write `.example.com` or
+# `*.example.com` when a site's subdomains should be allowed too. Everything
+# else is refused, port 443 only, and a name that resolves to a private,
+# loopback, link-local or CGNAT address is refused as well.
+#
+# An empty list (or a missing file) refuses everything, which is the failure
+# mode: a door nobody asked for does not open by accident.
+
+# jcode's own websearch and webfetch engines.
+bing.com
+www.bing.com
+
+# Add what a session actually needs, for example:
+# api.exa.ai
+# mcp.exa.ai
+# .github.com

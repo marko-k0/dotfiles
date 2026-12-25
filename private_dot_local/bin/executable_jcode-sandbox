@@ -27,9 +27,16 @@
 # not travel into the sandbox; name what you need in
 # JCODE_SANDBOX_ENV_PASSTHROUGH.
 #
-# The network is shared on purpose: the agent has to reach the model gateway.
-# This sandbox contains writes, file reads and inherited environment, not egress.
-# See the README for what that does and does not buy.
+# The network is a namespace of its own, with no address, no route and no
+# resolver, and one relayed port per door:
+#   - 127.0.0.1:4000, the model gateway, so the agent can still think
+#   - 127.0.0.1:3128, a CONNECT-only proxy whose allowlist and address checks
+#     are what the internet means here (see jcode-sandbox-egress)
+#   - any extra door named in JCODE_SANDBOX_DOORS (name=port), relayed the same
+#     way, which is how a keyed API gateway is added without widening anything
+# JCODE_SANDBOX_NETWORK=shared puts the sandbox back in the host namespace,
+# where every loopback service is reachable again; it exists for the debugging
+# case "is the sandbox or the network in the way", not as a normal mode.
 set -euo pipefail
 
 WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
@@ -49,32 +56,64 @@ CACHE="${JCODE_SANDBOX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/jcode-sandbox}"
 # ENOSPC instead of eating half the machine's memory.
 HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
 
+# Network policy.
+NETWORK="${JCODE_SANDBOX_NETWORK:-isolated}"
+case "$NETWORK" in
+    isolated|shared) ;;
+    *) printf 'jcode-sandbox: JCODE_SANDBOX_NETWORK is %s; expected isolated or shared\n' "$NETWORK" >&2
+       exit 1 ;;
+esac
+# The relays and the proxy listen on unix sockets in a per-session directory.
+# It must not live under $STATE or the workspace: both are writable inside the
+# sandbox, and a bind of a parent path would shadow the sockets mounted over it.
+RUNDIR="${JCODE_SANDBOX_RUNDIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/jcode-sandbox}"
+ALLOWLIST="${JCODE_SANDBOX_ALLOWLIST:-${XDG_CONFIG_HOME:-$HOME/.config}/jcode-sandbox/allowlist}"
+EGRESS_PROXY="${JCODE_SANDBOX_EGRESS:-$HOME/.local/bin/jcode-sandbox-egress}"
+# Extra doors, "name=port" separated by commas, e.g. api=8095 for a keyed API
+# gateway. Each becomes a socket and a loopback listener on the same port; the
+# gateway keeps its own credentials, so the sandbox never holds one.
+DOORS="${JCODE_SANDBOX_DOORS:-}"
+
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'jcode-sandbox: %s\n' "$*" >&2; }
 
 # Resolve the real binary, not a launcher. mise shims are symlinks to mise
 # itself, so `readlink -f` on one would hand bwrap `mise` and jcode's flags
 # would be rejected; in that case ask mise for the installed path. The pinned
 # tool is installed by the mise hook, so this is the normal path once jcode is
 # in software.yaml. JCODE_SANDBOX_BIN overrides resolution (scratch installs).
-resolve_jcode() {
-    local candidate
-    if [ -n "${JCODE_SANDBOX_BIN:-}" ]; then
-        readlink -f "$JCODE_SANDBOX_BIN"
+resolve_tool() {
+    local override="$1" name="$2" candidate
+    if [ -n "$override" ]; then
+        readlink -f "$override"
         return 0
     fi
-    candidate="$(command -v jcode || true)"
+    candidate="$(command -v "$name" || true)"
     if [ -n "$candidate" ] && [ "$(basename "$(readlink -f "$candidate")")" = mise ]; then
-        candidate="$(mise which jcode 2>/dev/null | tail -1)"
+        candidate="$(mise which "$name" 2>/dev/null | tail -1)"
     fi
     if [ -n "$candidate" ]; then
         readlink -f "$candidate"
     fi
 }
-JCODE_BIN="$(resolve_jcode)"
+
+JCODE_BIN="$(resolve_tool "${JCODE_SANDBOX_BIN:-}" jcode)"
 [ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] ||
     die "jcode not found (mise installs the pinned version: chezmoi apply)"
 JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
 [ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
+
+GOST_BIN=""
+if [ "$NETWORK" = "isolated" ]; then
+    # gost carries the relays: it forwards a loopback port to a unix socket and
+    # back, with half-close handling socat does not give us. Resolved the same
+    # way as jcode, because a mise shim is not a binary bwrap can bind.
+    GOST_BIN="$(resolve_tool "${JCODE_SANDBOX_GOST:-}" gost)"
+    [ -n "$GOST_BIN" ] && [ -x "$GOST_BIN" ] ||
+        die "gost not found (mise installs the pinned version: chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
+    [ -x "$EGRESS_PROXY" ] ||
+        die "egress proxy $EGRESS_PROXY missing (chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
+fi
 
 # Mounts that only exist on some machines must not abort every session.
 OPTIONAL_RO=()
@@ -97,6 +136,113 @@ if [ -r "$HOME/.jcode/config.toml" ]; then
     CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
 fi
 
+# The per-session socket directory, and the host-side processes serving it.
+SOCKDIR=""
+HOST_PIDS=()
+
+net_down() {
+    local pid
+    for pid in "${HOST_PIDS[@]:-}"; do
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    done
+    HOST_PIDS=()
+    if [ -n "$SOCKDIR" ] && [ -d "$SOCKDIR" ]; then
+        rm -rf "$SOCKDIR"
+    fi
+    SOCKDIR=""
+    return 0
+}
+
+# Doors as parallel arrays: name[i] names the socket, port[i] is both the host
+# port it forwards to and the loopback port it listens on inside.
+DOOR_NAMES=()
+DOOR_PORTS=()
+
+net_up() {
+    local spec specs name port i waited
+    SOCKDIR="$(mktemp -d "$RUNDIR/session.XXXXXXXX")" ||
+        die "could not create a session directory under $RUNDIR"
+    chmod 0700 "$SOCKDIR"
+
+    DOOR_NAMES=(llm)
+    DOOR_PORTS=(4000)
+    if [ -n "$DOORS" ]; then
+        IFS=',' read -ra specs <<< "$DOORS"
+        for spec in "${specs[@]}"; do
+            name="${spec%%=*}"
+            port="${spec##*=}"
+            if [ -z "$name" ] || [ -z "$port" ] || [ "$name" = "$spec" ]; then
+                die "JCODE_SANDBOX_DOORS entry '$spec' is not name=port"
+            fi
+            case "$port" in
+                *[!0-9]*) die "JCODE_SANDBOX_DOORS entry '$spec' has a non-numeric port" ;;
+            esac
+            DOOR_NAMES+=("$name")
+            DOOR_PORTS+=("$port")
+        done
+    fi
+
+    # One gost per door, not one for all of them: with repeated `-L ... -F ...`
+    # pairs in a single process the forwarders are not attached per listener
+    # (measured: the second listener dialled the first listener's target), and a
+    # silent crosswire between doors is the last thing this should risk.
+    for i in "${!DOOR_NAMES[@]}"; do
+        ( umask 077; exec "$GOST_BIN" \
+            -L "unix://$SOCKDIR/${DOOR_NAMES[$i]}.sock" \
+            -F "tcp://127.0.0.1:${DOOR_PORTS[$i]}" ) \
+            >"$RUN/net-relay-${DOOR_NAMES[$i]}.log" 2>&1 &
+        HOST_PIDS+=("$!")
+    done
+
+    # The egress door is the proxy itself: it listens on its socket directly,
+    # because it is the policy and not just a pipe.
+    "$EGRESS_PROXY" \
+        --socket "$SOCKDIR/web.sock" \
+        --allowlist "$ALLOWLIST" \
+        --log "$RUN/net-egress.log" \
+        --session "$(basename "$SOCKDIR")" \
+        >"$RUN/net-proxy.log" 2>&1 &
+    HOST_PIDS+=("$!")
+
+    # jcode comes up talking to these, so they have to exist first.
+    waited=0
+    while [ "$waited" -lt 200 ]; do
+        local missing=""
+        [ -S "$SOCKDIR/web.sock" ] || missing="web"
+        for i in "${!DOOR_NAMES[@]}"; do
+            [ -S "$SOCKDIR/${DOOR_NAMES[$i]}.sock" ] ||
+                missing="${missing} ${DOOR_NAMES[$i]}"
+        done
+        [ -z "$missing" ] && return 0
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    die "the network doors did not appear under $SOCKDIR (see $RUN/net-relay-*.log and $RUN/net-proxy.log)"
+}
+
+# Inside the box: one gost per door turns each mounted socket back into the
+# loopback port jcode expects, then hands over. They are children of PID 1 in a
+# pid namespace, so they die with the session whether or not anyone kills them.
+write_launcher() {
+    local i
+    umask 077
+    rm -f "$RUN/net-up.sh"
+    {
+        printf '#!/bin/sh\n'
+        printf '# Written by jcode-sandbox for this session.\n'
+        printf 'set -e\n'
+        for i in "${!DOOR_NAMES[@]}"; do
+            printf '%s -L tcp://127.0.0.1:%s -F unix:///run/jcode-sandbox/%s.sock >"%s" 2>&1 &\n' \
+                "$GOST_BIN" "${DOOR_PORTS[$i]}" "${DOOR_NAMES[$i]}" \
+                "$RUN/net-box-${DOOR_NAMES[$i]}.log"
+        done
+        printf '%s -L tcp://127.0.0.1:3128 -F unix:///run/jcode-sandbox/web.sock >"%s" 2>&1 &\n' \
+            "$GOST_BIN" "$RUN/net-box-web.log"
+        printf 'exec "$@"\n'
+    } >"$RUN/net-up.sh"
+    chmod 0700 "$RUN/net-up.sh"
+}
+
 sandbox() {
     local env_args=(
         --setenv HOME "$HOME"
@@ -105,6 +251,28 @@ sandbox() {
         --setenv JCODE_HOME "$JHOME"
         --setenv JCODE_RUNTIME_DIR "$RUN"
     )
+    local net_args=()
+    if [ "$NETWORK" = "isolated" ]; then
+        # Only the sockets this session was granted, never the directory: the
+        # parent would enumerate doors the session does not have.
+        local i
+        for i in "${!DOOR_NAMES[@]}"; do
+            net_args+=(--ro-bind "$SOCKDIR/${DOOR_NAMES[$i]}.sock"
+                       "/run/jcode-sandbox/${DOOR_NAMES[$i]}.sock")
+        done
+        net_args+=(--ro-bind "$SOCKDIR/web.sock" "/run/jcode-sandbox/web.sock")
+        net_args+=(--ro-bind "$GOST_BIN" "$GOST_BIN")
+        # Proxy settings reach only the one door that is a proxy. litellm and
+        # any extra door are dialled directly on loopback, which NO_PROXY keeps
+        # out of the proxy and its audit log.
+        env_args+=(
+            --setenv HTTPS_PROXY "http://127.0.0.1:3128"
+            --setenv HTTP_PROXY "http://127.0.0.1:3128"
+            --setenv NO_PROXY "127.0.0.1,localhost,::1"
+            --setenv no_proxy "127.0.0.1,localhost,::1"
+        )
+        net_args+=(--unshare-net)
+    fi
     # Cleared environment: the sandbox gets only the names listed here, so an
     # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
     local name
@@ -133,6 +301,7 @@ sandbox() {
         "${CONFIG_RO[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
+        "${net_args[@]}" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
         -- "$@"
 }
@@ -146,8 +315,9 @@ prepare_state() {
     # $JHOME/config.toml is included on purpose: it is created below with a
     # redirect, and a dangling symlink there would make the host-side shell
     # create the link target outside the workspace instead. -L catches dangling
-    # links, which -e does not.
-    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml"; do
+    # links, which -e does not. $RUN/net-up.sh is the same problem: it is
+    # rewritten every launch and executed inside the box as its entry point.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml" "$RUN/net-up.sh"; do
         if [ -L "$p" ]; then
             die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
@@ -162,10 +332,31 @@ prepare_state() {
     fi
 }
 
+prepare_rundir() {
+    [ "$NETWORK" = "isolated" ] || return 0
+    if [ -L "$RUNDIR" ]; then
+        die "$RUNDIR is a symlink; remove it and retry"
+    fi
+    [ -d "$RUNDIR" ] || mkdir -p "$RUNDIR" || die "could not create $RUNDIR"
+    chmod 0700 "$RUNDIR"
+}
+
 if [ "${1:-}" = "--status" ]; then
     prepare_state
-    printf 'binary: %s\nworkspace: %s\nstate: %s\n' "$JCODE_BIN" "$WORKSPACE" "$STATE"
-    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo'
+    prepare_rundir
+    printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
+        "$JCODE_BIN" "$WORKSPACE" "$STATE" "$NETWORK"
+    if [ "$NETWORK" = "isolated" ]; then
+        printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
+        if [ -n "$DOORS" ]; then
+            printf 'extra doors: %s\n' "$DOORS"
+        fi
+        net_up
+        trap net_down EXIT
+        printf '%s\n' '--- net-egress.log:'
+        tail -5 "$RUN/net-egress.log" 2>/dev/null || true
+    fi
+    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
     exit 0
 fi
 
@@ -177,4 +368,15 @@ case "$PWD" in
 esac
 
 prepare_state
-sandbox "$JCODE_BIN" --no-update "$@"
+prepare_rundir
+if [ "$NETWORK" = "isolated" ]; then
+    if [ ! -r "$ALLOWLIST" ]; then
+        warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
+    fi
+    net_up
+    trap net_down EXIT
+    write_launcher
+    sandbox /bin/sh "$RUN/net-up.sh" "$JCODE_BIN" --no-update "$@"
+else
+    sandbox "$JCODE_BIN" --no-update "$@"
+fi
