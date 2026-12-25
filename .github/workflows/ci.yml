@@ -614,6 +614,25 @@ jobs:
               exit 1
             fi
           done
+
+          # Accounts-mode auth only where omnigent is enabled: without it the
+          # server serves every request as the reserved `local` user, with no
+          # credentials, and that is reachable from a sandbox and the tailnet.
+          printf '{"omnigent":true,"omnigent_host_name":"ci","omnigent_host_id":"0123456789abcdef0123456789abcdef","omnigent_origins":["http://127.0.0.1:6767"]}' \
+            > /tmp/ovr-omni-auth.json
+          chezmoi execute-template --override-data-file /tmp/ovr-omni-auth.json \
+            < private_dot_config/private_fish/config.fish.tmpl > /tmp/render-omni.fish
+          fish -n /tmp/render-omni.fish
+          if ! grep -qx 'set -gx OMNIGENT_AUTH_ENABLED 1' /tmp/render-omni.fish; then
+            echo "ERROR: omnigent render must enable accounts-mode auth" >&2
+            exit 1
+          fi
+          for f in /tmp/render-ubuntu.fish /tmp/render-raspbian.fish; do
+            if grep -q 'OMNIGENT_AUTH_ENABLED' "$f"; then
+              echo "ERROR: $f must not enable auth without omnigent = true" >&2
+              exit 1
+            fi
+          done
       - name: Render .chezmoiignore for both branches
         run: |
           chezmoi execute-template < .chezmoiignore > /tmp/ignore-ubuntu
