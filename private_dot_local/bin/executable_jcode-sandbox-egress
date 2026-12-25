@@ -73,6 +73,13 @@ def host_allowed(host, exact, suffix, allow_all):
 
 
 def address_allowed(ip):
+    # An address may be written as IPv4-mapped IPv6 (::ffff:100.64.0.1). The
+    # IPv6 properties do not classify those as IPv4 does, so unwrap first: this
+    # is a string that arrives from a name's AAAA record, not something a caller
+    # has to get right.
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
     if ip.is_loopback or ip.is_private or ip.is_link_local:
         return False
     if ip.is_multicast or ip.is_reserved or ip.is_unspecified:

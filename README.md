@@ -669,13 +669,15 @@ flowchart LR
 
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
-subdomains, or a bare `*` for any host). It ships with the engines jcode's own
-web tools use, and an empty or missing list refuses everything. The address
-check is what makes the list worth having: a name that resolves to `127.0.0.1`,
-RFC1918, link-local, CGNAT or IPv6 ULA is refused, so an allowlisted name cannot
-be used to reach the loopback services the namespace just closed. That holds for
+subdomains, or a bare `*` for any public host or address). It ships with the
+engines jcode's own web tools use, and an empty or missing list refuses
+everything. The address check is what makes the list worth having: a name that
+resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or IPv6 ULA is refused, so
+an allowlisted name cannot be used to reach the loopback services the namespace
+just closed. That holds for
 `*` too: it means the public internet, not everything, because the door is still
-CONNECT-only on port 443 and every answer is still checked. Every decision goes
+CONNECT-only on port 443 and every answer is still checked, whether the target
+was named or written as a literal in either address family. Every decision goes
 to `~/.local/state/jcode-sandbox/run/net-egress.log` with the session, host,
 address and byte counts.
 

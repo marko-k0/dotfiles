@@ -164,6 +164,21 @@ def main():
             body = request(sock, connect_line("example.com", 443, method="GET"))
             check("star still refuses plain HTTP", body.startswith("HTTP/1.1 405"),
                   body.splitlines()[0] if body else "")
+
+            # "Any public address" includes the two literal forms. A literal
+            # cannot be refused by a name list and must not be: the guard is
+            # what decides, so a public address is exactly what this allows.
+            for literal in ("93.184.215.14", "2606:4700::6810:84e5"):
+                body = request(sock, connect_line(literal, 443))
+                check(f"star allows the public literal {literal}",
+                      "X-Denied" not in body, body.splitlines()[0] if body else "")
+
+            for literal in ("::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1",
+                            "::ffff:10.0.0.1", "::ffff:100.64.0.1"):
+                body = request(sock, connect_line(literal, 443))
+                check(f"star refuses the private literal {literal}",
+                      "X-Denied: private-address" in body,
+                      body.splitlines()[0] if body else "")
         finally:
             proc.terminate()
             proc.wait(timeout=5)
