@@ -415,6 +415,17 @@ origin has to be in `omnigent_origins`: the proxy alone is not enough, because
 the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
 listed there.
 
+**Who can reach that port.** `tailscale serve` has no allowlist of its own, so
+once it is up every device on the tailnet can open
+`https://<host>.<tailnet>.ts.net`. Limiting it to particular devices is a
+tailnet policy change, not a flag: in the admin console's Access Controls, add
+a grant for `tcp:443` to the node as destination. The node has to be tagged for
+that to bite, because the default policy grants `autogroup:self` to
+`autogroup:self` and tagged nodes fall outside it; ACLs are allow-lists with no
+deny, so a narrower rule for a port the broad grant already covers changes
+nothing. `tailscale funnel` is the opposite direction: it publishes the port to
+the internet, where these ACLs do not apply at all.
+
 The guard that answers `403 ... requires a trusted Origin header` reads
 `OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
 config-file key for it. `config.fish` exports it from the same
