@@ -9,6 +9,11 @@
 #
 # An empty list (or a missing file) refuses everything, which is the failure
 # mode: a door nobody asked for does not open by accident.
+#
+# A bare `*` on its own line means any host, which is "the public internet"
+# rather than "everything": CONNECT-only, port 443 and the address check still
+# apply, so loopback, RFC1918, link-local, CGNAT and ULA stay unreachable. Use
+# it when hunting for the right list; a named list is the smaller blast radius.
 
 # jcode's own websearch and webfetch engines.
 bing.com

@@ -133,6 +133,41 @@ def main():
             proc.terminate()
             proc.wait(timeout=5)
 
+        # "*" is the public internet, not "everything": no host check, but the
+        # port, the CONNECT-only rule and the address guard all still apply.
+        proc, sock, log = start(work, ["*"], "star")
+        try:
+            body = request(sock, connect_line("example.com", 443))
+            check("star allows a public host past the allowlist",
+                  "not-allowlisted" not in body, body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("localhost", 443))
+            check("star still refuses a name resolving to loopback",
+                  "X-Denied: private-address" in body, body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("127.0.0.1", 443))
+            check("star still refuses a loopback literal",
+                  "X-Denied: private-address" in body, body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("10.1.2.3", 443))
+            check("star still refuses a private address",
+                  "X-Denied: private-address" in body, body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("169.254.169.254", 443))
+            check("star still refuses the cloud metadata address",
+                  "X-Denied: private-address" in body, body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("example.com", 80))
+            check("star still refuses a non-443 port", "X-Denied: port" in body,
+                  body.splitlines()[0] if body else "")
+
+            body = request(sock, connect_line("example.com", 443, method="GET"))
+            check("star still refuses plain HTTP", body.startswith("HTTP/1.1 405"),
+                  body.splitlines()[0] if body else "")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
     if FAILURES:
         print(json.dumps({"failed": FAILURES}))
         return 1

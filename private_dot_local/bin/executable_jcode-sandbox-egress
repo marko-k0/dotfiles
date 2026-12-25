@@ -6,7 +6,9 @@ relayed port (see jcode-sandbox). This process is the policy for that port:
 
   - CONNECT only, port 443 only, so nothing but TLS to a named host gets out
   - the host must appear in the allowlist, matched exactly, or as a subdomain
-    when the entry is written `.example.com` or `*.example.com`
+    when the entry is written `.example.com` or `*.example.com`. A bare `*`
+    means any host at all, which is "the public internet" and not "everything":
+    the address check below still applies, and so do the port and CONNECT rules
   - the name is resolved HERE and the address is checked before connecting:
     loopback, RFC1918, link-local, CGNAT, ULA, multicast and reserved
     addresses are refused. Without this an allowlisted name that resolves to
@@ -40,26 +42,30 @@ def log_line(path, fields):
 
 
 def load_allowlist(path):
-    """Exact hosts, plus `.example.com` / `*.example.com` for subdomains."""
-    exact, suffix = set(), set()
+    """Exact hosts, `.example.com` / `*.example.com` suffixes, and `*` for all."""
+    exact, suffix, allow_all = set(), set(), False
     try:
         with open(path, encoding="utf-8") as fh:
             for raw in fh:
                 line = raw.split("#", 1)[0].strip().lower()
                 if not line:
                     continue
-                if line.startswith("*."):
+                if line == "*":
+                    allow_all = True
+                elif line.startswith("*."):
                     suffix.add(line[1:])
                 elif line.startswith("."):
                     suffix.add(line)
                 else:
                     exact.add(line)
     except OSError:
-        return set(), set()
-    return exact, suffix
+        return set(), set(), False
+    return exact, suffix, allow_all
 
 
-def host_allowed(host, exact, suffix):
+def host_allowed(host, exact, suffix, allow_all):
+    if allow_all:
+        return True
     host = host.lower().rstrip(".")
     if host in exact:
         return True
@@ -118,7 +124,7 @@ class Handler(socketserver.BaseRequestHandler):
             log_line(srv.log_path, [srv.session, "deny", "port", target])
             return
 
-        if not host_allowed(host, srv.exact, srv.suffix):
+        if not host_allowed(host, srv.exact, srv.suffix, srv.allow_all):
             client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
                            b"X-Denied: not-allowlisted\r\n\r\n")
             log_line(srv.log_path, [srv.session, "deny", "allowlist", host])
@@ -215,18 +221,18 @@ def main():
     parser.add_argument("--session", default="-")
     args = parser.parse_args()
 
-    exact, suffix = load_allowlist(args.allowlist)
+    exact, suffix, allow_all = load_allowlist(args.allowlist)
     if os.path.exists(args.socket):
         os.unlink(args.socket)
     srv = Server(args.socket, Handler)
     os.chmod(args.socket, 0o600)
-    srv.exact, srv.suffix = exact, suffix
+    srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
     srv.log_path, srv.session = args.log, args.session
     print(f"egress proxy on {args.socket}: "
-          f"{len(exact)} exact hosts, {len(suffix)} suffix entries",
+          f"{'any host' if allow_all else f'{len(exact)} exact hosts, {len(suffix)} suffix entries'}",
           file=sys.stderr, flush=True)
     log_line(args.log, [args.session, "start", f"exact={len(exact)}",
-                        f"suffix={len(suffix)}"])
+                        f"suffix={len(suffix)}", f"any={allow_all}"])
     srv.serve_forever()
 
 
