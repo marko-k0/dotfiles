@@ -51,6 +51,23 @@ jobs:
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
         run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh
+      - name: ai-jail config
+        # ai-jail refuses a config directory that is not 0700 and fails the
+        # launch on a policy it cannot parse. The file is managed, so a typo
+        # would only surface on a fresh machine; check its shape here instead.
+        run: |
+          python3 - <<'PY'
+          import tomllib
+
+          path = "private_dot_config/private_ai-jail/private_config.toml"
+          with open(path, "rb") as fh:
+              config = tomllib.load(fh)
+          jcode = config["commands"]["jcode"]
+          assert jcode["forward_ports"] == [4000], jcode
+          assert "bing.com" in jcode["allow_hosts"], jcode
+          assert jcode["no_toolchains"] is True, jcode
+          print("ai-jail config: ok")
+          PY
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and

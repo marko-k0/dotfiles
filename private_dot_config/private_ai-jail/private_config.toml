@@ -1,0 +1,23 @@
+# ai-jail configuration, managed by chezmoi.
+#
+# ai-jail is the alternative to ~/.local/bin/jcode-sandbox: a wrapper around
+# bwrap that adds Landlock, seccomp and rlimits, and that ships presets for the
+# harnesses we care about (jcode, codex, claude, pi, gemini, opencode, ...).
+# Both are evaluated in the README section "Sandbox options"; this file holds
+# the policy, not the decision.
+#
+# `jcode` is a preset, so only what this machine's stack needs is added here:
+#   - the model gateway is litellm on the host's loopback, which a private
+#     network namespace cannot reach without a forwarded port
+#   - jcode's own web tools go through filtered egress, so their engines are the
+#     only hosts beyond the preset's defaults
+#   - toolchain caches are off: this sandbox runs an agent, and registry egress
+#     would add a dozen hosts nobody asked for
+#
+# Try it without touching the wrapper:
+#   ai-jail --dry-run jcode            # the plan
+#   ai-jail jcode                      # a real session
+[commands.jcode]
+forward_ports = [4000]
+allow_hosts = ["bing.com", "www.bing.com"]
+no_toolchains = true

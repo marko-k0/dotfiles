@@ -628,6 +628,57 @@ the model gateway), so it is write, read and environment containment, not egress
 control. It shares the host kernel, so it is not a boundary against a kernel
 exploit.
 
+### Sandbox options: this wrapper, or ai-jail
+
+`jcode-sandbox` above is one way to run an agent confined. `ai-jail` is the
+other, and it is pinned here so the two can be compared on the same machine
+rather than from documentation. They are not alternatives at the kernel level:
+ai-jail drives `bwrap` too. What it adds is Landlock, a seccomp filter, rlimits,
+presets for the harnesses (`jcode`, `codex`, `claude`, `pi`, `gemini`,
+`opencode`, ...), and its own network design: a private namespace whose only
+ways out are a forwarded port and a filtering CONNECT proxy.
+
+Measured with the same probe, same machine, one agent tool each:
+
+| Probe | `jcode-sandbox` | `ai-jail` (3.10.2) |
+|---|---|---|
+| link and route visibility | `lo` only, no routes | no netlink access (seccomp), absent |
+| DNS for a public name | none | none |
+| litellm `127.0.0.1:4000` | `401` through a relayed socket | `401` through `--forward-port 4000` |
+| omnigent `127.0.0.1:6767` | `rc=7` | `rc=7` |
+| allowlisted host over `HTTPS_PROXY` | `200` | `200` |
+| host outside the list | refused | refused |
+| direct egress, no proxy | `rc=6` | `rc=6` |
+| extra hardening | none | Landlock fully enforced, seccomp, rlimits |
+
+The ai-jail policy lives in `private_dot_config/private_ai-jail/` and is
+deliberately small, because `jcode` is a preset:
+
+```toml
+[commands.jcode]
+forward_ports = [4000]                     # litellm on the host loopback
+allow_hosts = ["bing.com", "www.bing.com"] # jcode's web tools
+no_toolchains = true                       # no registry egress, no cache store
+```
+
+Two things about that file are load-bearing and easy to get wrong. ai-jail
+refuses a config directory that is not `0700` with no symlink, which is why the
+path carries chezmoi's `private_` prefixes instead of being written by hand; and
+a launch does not rewrite the file, so managing it creates no drift.
+
+What each buys, in one line: the wrapper is about 600 lines we own and can read,
+with a network policy we wrote and test offline; ai-jail is a pinned binary that
+also covers the other harnesses, with hardening we would otherwise write badly.
+What decides between them is not isolation strength, which is the same class
+either way, but whether the per-harness plumbing is worth delegating.
+
+Try it without changing anything:
+
+```bash
+ai-jail --dry-run jcode      # the exact bwrap plan, forwarded port included
+ai-jail jcode                # a real session
+```
+
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
 large `.bin`, and mise's `github` backend makes shims from archive member names,
