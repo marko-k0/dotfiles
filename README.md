@@ -426,6 +426,40 @@ profiles from the picker. A server started from anything else (nohup, cron, a
 non-interactive ssh) needs the variable passed explicitly, or started from
 fish.
 
+**Authentication.** By default this server is a single-user local host: it boots
+with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
+`local` user and asks for no credentials at all. Two measurements follow from
+that. A sandboxed agent shares the network namespace (the wrapper does not
+unshare it), so the API is reachable from inside the sandbox, and the host-side
+readers it exposes are not covered by the bwrap policy: from inside a
+`jcode-sandbox` box, `GET /v1/hosts` answers `200` and
+`GET /v1/hosts/<id>/filesystem/etc` lists the host's `/etc`. And because
+`tailscale serve` proxies the port, any device on the tailnet gets the same
+access without a browser (verified from another node: `200`, `/etc` listed).
+
+`config.fish` therefore exports `OMNIGENT_AUTH_ENABLED=1` wherever
+`omnigent = true`. That boots the server in accounts mode, where an
+unauthenticated request gets `401 {"code":"unauthorized"}` instead, from
+loopback and from the tailnet alike.
+
+The admin account is created on the first boot that sees
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME`): export it for that one start, then
+unset it. The password is not managed here and never belongs in this repo. Sign
+in with `omni login <server-url>` for the CLI or through the web UI; later
+requests carry the cookie, so each machine needs that login once, and the host
+daemon needs it too. The admin username defaults to the OS user that booted the
+server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), `POST /auth/login`
+returns a JWT that API clients send as `Authorization: Bearer`, and the signing
+key is generated once and kept in the data directory, so a restart does not log
+you out.
+
+Two consequences. The auth mode is part of the server's config signature, so a
+shell that starts the server without the export respawns it in single-user mode
+and the 401 goes away: keep the export wherever the server is started, which is
+what `config.fish` does. And a sandboxed session that must call the API has to
+be given a credential deliberately, which is the point.
+
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
 
