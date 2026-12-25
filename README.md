@@ -452,7 +452,9 @@ daemon needs it too. The admin username defaults to the OS user that booted the
 server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), `POST /auth/login`
 returns a JWT that API clients send as `Authorization: Bearer`, and the signing
 key is generated once and kept in the data directory, so a restart does not log
-you out.
+you out. The omnigent hook reads that stored token too, so an apply still reports
+which sandboxed profiles the running server has; without a login it says it could
+not check instead of pretending a restart is due.
 
 Two consequences. The auth mode is part of the server's config signature, so a
 shell that starts the server without the export respawns it in single-user mode
