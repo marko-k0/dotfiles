@@ -167,6 +167,7 @@ packages:
     - fish
     - tmux
     - git
+    - gh
     - curl
     - powerline
     - direnv
@@ -221,6 +222,7 @@ packages:
     - fish
     - tmux
     - git
+    - github-cli
     - curl
     - powerline
     - kitty-terminfo
