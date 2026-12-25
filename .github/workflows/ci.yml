@@ -51,23 +51,6 @@ jobs:
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
         run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh
-      - name: ai-jail config
-        # ai-jail refuses a config directory that is not 0700 and fails the
-        # launch on a policy it cannot parse. The file is managed, so a typo
-        # would only surface on a fresh machine; check its shape here instead.
-        run: |
-          python3 - <<'PY'
-          import tomllib
-
-          path = "private_dot_config/private_ai-jail/private_config.toml"
-          with open(path, "rb") as fh:
-              config = tomllib.load(fh)
-          jcode = config["commands"]["jcode"]
-          assert jcode["forward_ports"] == [4000], jcode
-          assert "bing.com" in jcode["allow_hosts"], jcode
-          assert jcode.get("network") is not True, jcode
-          print("ai-jail config: ok")
-          PY
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and
@@ -114,6 +97,38 @@ jobs:
             echo "ERROR: chezmoi ${got} does not create post-quantum age keys" >&2; exit 1; }
           rm -f "$k"
           echo "chezmoi ${got} (PQ age keygen ok)"
+      - name: ai-jail policy covers every harness
+        # ai-jail refuses a config directory that is not 0700 and fails the
+        # launch on a policy it cannot parse. It also has no global default, so
+        # the policy is a template that repeats one block per command name;
+        # render it with the pinned chezmoi and check every block.
+        run: |
+          chezmoi execute-template --source . \
+            < private_dot_config/private_ai-jail/private_config.toml.tmpl \
+            > /tmp/ai-jail-config.toml
+          if grep -n '{{' /tmp/ai-jail-config.toml; then
+            echo "ERROR: unrendered template action in ai-jail config" >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import tomllib
+
+          with open("/tmp/ai-jail-config.toml", "rb") as fh:
+              commands = tomllib.load(fh)["commands"]
+
+          expected = {
+              "jcode", "claude", "codex", "opencode", "gemini", "pi",
+              "kimi", "grok", "crush", "hermes", "bash",
+          }
+          missing = expected - commands.keys()
+          assert not missing, f"no policy block for {sorted(missing)}"
+          for name in sorted(expected):
+              block = commands[name]
+              assert block["forward_ports"] == [4000], (name, block)
+              assert "bing.com" in block["allow_hosts"], (name, block)
+              assert block.get("network") is not True, (name, block)
+          print(f"ai-jail policy: {len(expected)} command blocks ok")
+          PY
       - name: shellcheck rendered hook templates
         # Hooks are templates (.sh.tmpl): render them with the real data file,
         # then lint the output. --source . is required for .chezmoidata.

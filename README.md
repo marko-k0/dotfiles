@@ -651,21 +651,32 @@ Measured with the same probe, same machine, one agent tool each:
 | direct egress, no proxy | `rc=6` | `rc=6` |
 | extra hardening | none | Landlock fully enforced, seccomp, rlimits |
 
-The ai-jail policy lives in `private_dot_config/private_ai-jail/` and is
-deliberately small, because `jcode` is a preset:
+The ai-jail policy lives in `private_dot_config/private_ai-jail/` as a chezmoi
+template, because ai-jail has no global default: a top-level `[default]` table is
+ignored (measured: `allow_hosts` there let nothing through) and
+`[profiles.NAME]` only applies when `--profile NAME` is passed at launch. So the
+one policy is rendered as a block per command name, and every harness on this
+machine gets the same fence whether it is a preset or not:
 
 ```toml
-[commands.jcode]
-forward_ports = [4000]                     # litellm on the host loopback
-allow_hosts = ["bing.com", "www.bing.com"] # jcode's web tools; the list is exhaustive
+[commands.jcode]        # and claude, codex, opencode, gemini, pi, kimi, grok,
+forward_ports = [4000]  # crush, hermes, bash: the same block, one per name
+allow_hosts = ["bing.com", "github.com", "reddit.com", ...]
 ```
 
+A block key does not have to be one of ai-jail's presets, which is what makes
+`hermes` possible at all (measured with a script of its own name). Widening or
+narrowing the policy is one list at the top of the template, so "start liberal,
+harden later" is a single edit rather than eleven.
+
 That list is the whole egress policy, and it has no wildcard: `allow_hosts =
-["*"]` matches nothing (measured), so a wide-open web means `network = true`,
-which removes the fence, makes host loopback reachable again (6767 with it) and
-cannot be combined with `forward_ports`. Toolchains stay on, which adds the
-package registries to the allowlist and keeps dependency caches in a jail-owned
-store rather than in `$HOME`.
+["*"]` matches nothing (measured), so widening means naming hosts, and a fully
+open web means `network = true`, which removes the fence, makes host loopback
+reachable again (6767 with it) and cannot be combined with `forward_ports`. An
+entry covers the host and everything under it, so `github.com` reaches
+`api.github.com` (measured). Toolchains stay on, which adds the package
+registries to the allowlist and keeps dependency caches in a jail-owned store
+rather than in `$HOME`.
 
 Two things about that file are load-bearing and easy to get wrong. ai-jail
 refuses a config directory that is not `0700` with no symlink, which is why the
