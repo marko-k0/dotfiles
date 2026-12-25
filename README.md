@@ -669,6 +669,19 @@ A block key does not have to be one of ai-jail's presets, which is what makes
 narrowing the policy is one list at the top of the template, so "start liberal,
 harden later" is a single edit rather than eleven.
 
+What this does *not* cover is a harness that `omni` starts for you, and that is
+the interesting case: omnigent spawns harnesses as children of its own server, so
+a `[commands.codex]` block only applies when `ai-jail codex` is what runs. Jailing
+the orchestrator instead would put every spawned harness behind one fence, but it
+is not a config change: `omni` is a symlink into the uv tool venv, its shebang
+python lives under `~/.local/share/uv/python`, and neither `~/.local/bin` nor
+those paths are mounted by default (measured: `omni` is `ENOENT` inside the jail,
+still `ENOENT` with the venv mapped). The client also reaches its server over
+per-session unix sockets under `/tmp/omnigent-<uid>/`, which ai-jail replaces with
+a `tmpfs`, and there is no general socket passthrough to ask for. Confinement for
+the spawned case therefore stays with omnigent's own `os_env.sandbox` (the
+`*-sandbox` agent profiles); ai-jail is for launches you start yourself.
+
 That list is the whole egress policy, and it has no wildcard: `allow_hosts =
 ["*"]` matches nothing (measured), so widening means naming hosts, and a fully
 open web means `network = true`, which removes the fence, makes host loopback
