@@ -17,7 +17,14 @@
 # Try it without touching the wrapper:
 #   ai-jail --dry-run jcode            # the plan
 #   ai-jail jcode                      # a real session
+# Egress. `allow_hosts` is an enumerate-or-nothing list: an entry covers that
+# host and its subdomains, and there is no wildcard, so `allow_hosts = ["*"]`
+# matches nothing (measured: example.com and github.com both refused with it).
+# Opening the whole web therefore means `network = true`, which removes the
+# network fence, makes the host's loopback reachable (the omnigent API on 6767
+# included) and cannot be combined with `forward_ports`. The line below is the
+# narrow starting point; add the domains a task actually needs, or accept that
+# trade deliberately.
 [commands.jcode]
 forward_ports = [4000]
 allow_hosts = ["bing.com", "www.bing.com"]
-no_toolchains = true

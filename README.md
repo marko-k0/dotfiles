@@ -657,9 +657,15 @@ deliberately small, because `jcode` is a preset:
 ```toml
 [commands.jcode]
 forward_ports = [4000]                     # litellm on the host loopback
-allow_hosts = ["bing.com", "www.bing.com"] # jcode's web tools
-no_toolchains = true                       # no registry egress, no cache store
+allow_hosts = ["bing.com", "www.bing.com"] # jcode's web tools; the list is exhaustive
 ```
+
+That list is the whole egress policy, and it has no wildcard: `allow_hosts =
+["*"]` matches nothing (measured), so a wide-open web means `network = true`,
+which removes the fence, makes host loopback reachable again (6767 with it) and
+cannot be combined with `forward_ports`. Toolchains stay on, which adds the
+package registries to the allowlist and keeps dependency caches in a jail-owned
+store rather than in `$HOME`.
 
 Two things about that file are load-bearing and easy to get wrong. ai-jail
 refuses a config directory that is not `0700` with no symlink, which is why the

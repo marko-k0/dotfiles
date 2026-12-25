@@ -65,7 +65,7 @@ jobs:
           jcode = config["commands"]["jcode"]
           assert jcode["forward_ports"] == [4000], jcode
           assert "bing.com" in jcode["allow_hosts"], jcode
-          assert jcode["no_toolchains"] is True, jcode
+          assert jcode.get("network") is not True, jcode
           print("ai-jail config: ok")
           PY
       - name: Install chezmoi
