@@ -515,9 +515,36 @@ appear next to the built-ins in the picker under those names.
 
 | Profile | Writes | Reads |
 |---|---|---|
-| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree |
-| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree |
-| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree |
+| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree, `~/.config/gh` |
+| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree, `~/.config/gh` |
+| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree, `~/.config/gh` |
+
+`~/.config/gh` is there because a cleared environment plus no `gh` config is the
+combination that reads as a bug: the CLI is installed but unauthenticated, so any
+PR work inside the sandbox fails. The path is granted read-only and `gh` reads its
+token from `hosts.yml`, so nothing has to pass `GH_TOKEN` through the environment
+(which the sandbox strips on purpose). Rendered with omnigent's own builder, the
+grant becomes `--ro-bind-try /home/ubuntu/.config/gh /home/ubuntu/.config/gh`. The
+token is readable by the session, which is the same trade an unsandboxed shell
+makes; scope the login rather than treating the fence as protection. In a managed
+sandbox (the `IS_SANDBOX=1` host image) none of this applies: there omnigent's own
+credential broker installs a `git credential.helper` that fetches the token per
+operation and writes `hosts.yml` for `gh` from the server's credential endpoint.
+
+The login is a user OAuth token because `gh project` on a project you own cannot be
+reached with a fine-grained PAT, so `repo` is as narrow as this gets while Projects v2
+works; a tighter boundary has to come from a proxy rather than the token. Two things
+break the mount on a different machine: a keyring-backed `gh` login leaves `hosts.yml`
+without the token, and the sandbox has no D-Bus to read it back, so `gh` looks
+unauthenticated until the login is redone with `--insecure-storage`; and the git helper
+must stay host-scoped (`credential.https://github.com.helper`) instead of a global
+`credential.helper`, which would hand the token to whatever host a repo names. This
+grant is a stopgap, not the design. agentgateway already runs here for MCP and can
+inject an `Authorization` header from a file it holds, so the plan is to put it in
+front of git and the GitHub API too. A sandboxed `git` or `gh` would then carry a
+placeholder, and the repo allow-list would be routes in its config rather than a
+scope on the token. That is blocked on its credential wiring, so the read-only mount
+stays until then.
 
 `cwd` is read-only by default, which is why the workspace is listed explicitly,
 and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
