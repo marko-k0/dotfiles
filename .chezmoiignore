@@ -19,6 +19,8 @@ update.sh
 {{ if not (and (hasKey . "omnigent") .omnigent) }}.omnigent
 .omnigent/config.yaml
 .omnigent/db_check.py
+.config/environment.d/90-omnigent.conf
+.local/bin/omni-server
 {{ end }}
 {{ if ne .chezmoi.osRelease.id "raspbian" }}.vimrc
 {{ end }}

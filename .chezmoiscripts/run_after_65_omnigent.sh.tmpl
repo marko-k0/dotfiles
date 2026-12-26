@@ -128,7 +128,7 @@ PY
                 else
                     warn "the running server has no agent for:${missing}"
                     log "restart it to load them:"
-                    log "  omni server stop && omni server --background${agent_args}"
+                    log "  omni-server stop && omni-server --background${agent_args}"
                 fi
                 ;;
             401|403)
@@ -142,13 +142,26 @@ PY
                 fi
                 log "log in once, then re-run chezmoi apply: omni login http://127.0.0.1:${PORT}"
                 log "the flags a restart has to keep:"
-                log "  omni server --background${agent_args}"
+                log "  omni-server --background${agent_args}"
                 ;;
             *)
                 log "sandboxed profiles are registered at server start:"
-                log "  omni server --background${agent_args}"
+                log "  omni-server --background${agent_args}"
                 ;;
         esac
+    fi
+fi
+
+# environment.d is read by the systemd user manager, which holds the values it
+# read at start: a file written now reaches services it starts only after a
+# reload. Best effort, because an apply also runs where no user manager is
+# reachable (a container, a bare tty).
+if command -v systemctl >/dev/null 2>&1 && [ -n "${XDG_RUNTIME_DIR:-}" ] &&
+    [ -d "${XDG_RUNTIME_DIR:-}" ]; then
+    if systemctl --user daemon-reload >/dev/null 2>&1; then
+        log "systemd user manager reloaded for the environment file"
+    else
+        log "could not reload the systemd user manager; run: systemctl --user daemon-reload"
     fi
 fi
 
