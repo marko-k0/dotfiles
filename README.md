@@ -628,6 +628,95 @@ the model gateway), so it is write, read and environment containment, not egress
 control. It shares the host kernel, so it is not a boundary against a kernel
 exploit.
 
+### Sandbox options: this wrapper, or ai-jail
+
+`jcode-sandbox` above is one way to run an agent confined. `ai-jail` is the
+other, and it is pinned here so the two can be compared on the same machine
+rather than from documentation. They are not alternatives at the kernel level:
+ai-jail drives `bwrap` too. What it adds is Landlock, a seccomp filter, rlimits,
+presets for the harnesses (`jcode`, `codex`, `claude`, `pi`, `gemini`,
+`opencode`, ...), and its own network design: a private namespace whose only
+ways out are a forwarded port and a filtering CONNECT proxy.
+
+Measured with the same probe, same machine, one agent tool each:
+
+| Probe | `jcode-sandbox` | `ai-jail` (3.10.2) |
+|---|---|---|
+| link and route visibility | `lo` only, no routes | no netlink access (seccomp), absent |
+| DNS for a public name | none | none |
+| litellm `127.0.0.1:4000` | `401` through a relayed socket | `401` through `--forward-port 4000` |
+| omnigent `127.0.0.1:6767` | `rc=7` | `rc=7` |
+| allowlisted host over `HTTPS_PROXY` | `200` | `200` |
+| host outside the list | refused | refused |
+| direct egress, no proxy | `rc=6` | `rc=6` |
+| extra hardening | none | Landlock fully enforced, seccomp, rlimits |
+
+The ai-jail policy lives in `private_dot_config/private_ai-jail/` as a chezmoi
+template, because ai-jail has no global default: a top-level `[default]` table is
+ignored (measured: `allow_hosts` there let nothing through) and
+`[profiles.NAME]` only applies when `--profile NAME` is passed at launch. So the
+one policy is rendered as a block per command name, and every harness on this
+machine gets the same fence whether it is a preset or not:
+
+```toml
+[commands.jcode]        # and claude, codex, opencode, gemini, pi, kimi, grok,
+forward_ports = [4000]  # crush, hermes, bash: the same block, one per name
+allow_hosts = ["bing.com", "github.com", "reddit.com", ...]
+github = true           # gh and git over https authenticate as the host user
+```
+
+`github = true` is ai-jail's own integration and it is honest about the trade: it
+mounts `~/.config/gh` read-only and re-exports the active token as `GH_TOKEN`,
+which is why its help labels it OPEN. Measured inside the jail: `gh auth status`
+reports the host account, `gh api user` returns the login. The token is readable
+by anything in the box, so the mitigation is a scoped login (a fine-grained PAT,
+or `gh auth login --scopes`), not a stronger fence.
+
+A block key does not have to be one of ai-jail's presets, which is what makes
+`hermes` possible at all (measured with a script of its own name). Widening or
+narrowing the policy is one list at the top of the template, so "start liberal,
+harden later" is a single edit rather than eleven.
+
+What this does *not* cover is a harness that `omni` starts for you, and that is
+the interesting case: omnigent spawns harnesses as children of its own server, so
+a `[commands.codex]` block only applies when `ai-jail codex` is what runs. Jailing
+the orchestrator instead would put every spawned harness behind one fence, but it
+is not a config change: `omni` is a symlink into the uv tool venv, its shebang
+python lives under `~/.local/share/uv/python`, and neither `~/.local/bin` nor
+those paths are mounted by default (measured: `omni` is `ENOENT` inside the jail,
+still `ENOENT` with the venv mapped). The client also reaches its server over
+per-session unix sockets under `/tmp/omnigent-<uid>/`, which ai-jail replaces with
+a `tmpfs`, and there is no general socket passthrough to ask for. Confinement for
+the spawned case therefore stays with omnigent's own `os_env.sandbox` (the
+`*-sandbox` agent profiles); ai-jail is for launches you start yourself.
+
+That list is the whole egress policy, and it has no wildcard: `allow_hosts =
+["*"]` matches nothing (measured), so widening means naming hosts, and a fully
+open web means `network = true`, which removes the fence, makes host loopback
+reachable again (6767 with it) and cannot be combined with `forward_ports`. An
+entry covers the host and everything under it, so `github.com` reaches
+`api.github.com` (measured). Toolchains stay on, which adds the package
+registries to the allowlist and keeps dependency caches in a jail-owned store
+rather than in `$HOME`.
+
+Two things about that file are load-bearing and easy to get wrong. ai-jail
+refuses a config directory that is not `0700` with no symlink, which is why the
+path carries chezmoi's `private_` prefixes instead of being written by hand; and
+a launch does not rewrite the file, so managing it creates no drift.
+
+What each buys, in one line: the wrapper is about 600 lines we own and can read,
+with a network policy we wrote and test offline; ai-jail is a pinned binary that
+also covers the other harnesses, with hardening we would otherwise write badly.
+What decides between them is not isolation strength, which is the same class
+either way, but whether the per-harness plumbing is worth delegating.
+
+Try it without changing anything:
+
+```bash
+ai-jail --dry-run jcode      # the exact bwrap plan, forwarded port included
+ai-jail jcode                # a real session
+```
+
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
 large `.bin`, and mise's `github` backend makes shims from archive member names,

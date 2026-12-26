@@ -1,0 +1,61 @@
+# ai-jail configuration, managed by chezmoi.
+#
+# ai-jail is the alternative to ~/.local/bin/jcode-sandbox: a wrapper around
+# bwrap that adds Landlock, seccomp and rlimits, and that ships presets for the
+# harnesses we care about (jcode, codex, claude, pi, gemini, opencode, ...).
+# Both are evaluated in the README section "Sandbox options"; this file holds
+# the policy, not the decision.
+#
+# The policy is written once and repeated per command name, because ai-jail has
+# no global default: a top-level table is ignored (measured: `[default]` with
+# `allow_hosts` let nothing through) and `[profiles.X]` only applies when
+# `--profile X` is passed at launch, which is the thing a launcher must not
+# depend on. The block below is generated for every harness this machine may
+# run, so `ai-jail codex` and `ai-jail hermes` get the same fence as
+# `ai-jail jcode` without a wrapper script in between. A key does not have to be
+# one of the presets: any command name works (measured with a script of its own
+# name), which is what lets `hermes` be listed here at all.
+#
+# What the policy says:
+#   - the model gateway is litellm on the host's loopback, which a private
+#     network namespace cannot reach without a forwarded port
+#   - egress is `allow_hosts`, which matches a host and everything under it, so
+#     `bing.com` covers `www.bing.com` and `cn.bing.com` (measured). There is no
+#     wildcard: `allow_hosts = ["*"]` matches nothing, so widening means naming
+#     hosts, and opening everything means `network = true`, which drops the
+#     fence, exposes host loopback including the omnigent API on 6767, and
+#     cannot be combined with `forward_ports`
+#   - toolchains stay on, so package registries are allowed and dependency
+#     caches live in the jail's own store instead of $HOME
+#   - `github = true` is ai-jail's own integration: it mounts `~/.config/gh`
+#     read-only and re-exports the active token as `GH_TOKEN`, so `gh` and `git`
+#     over https authenticate as the host user (measured: `gh api user` returns
+#     the login inside the jail). It is labelled OPEN for a reason: the token is
+#     readable by anything in the box, so scope it (a fine-grained PAT or a
+#     `gh auth login --scopes` token) rather than treating it as a boundary.
+#
+# Try it without touching the wrapper:
+#   ai-jail --dry-run jcode            # the plan
+#   ai-jail jcode                      # a real session
+{{- $hosts := list
+      "bing.com"
+      "github.com"
+      "reddit.com"
+      "linkedin.com"
+      "news.ycombinator.com"
+      "exa.ai"
+      "pypi.org"
+      "crates.io"
+      "go.dev"
+      "proxy.golang.org"
+-}}
+{{- $harnesses := list
+      "jcode" "claude" "codex" "opencode" "gemini" "pi"
+      "kimi" "grok" "crush" "hermes" "bash"
+-}}
+{{ range $harnesses }}
+[commands.{{ . }}]
+forward_ports = [4000]
+allow_hosts = {{ $hosts | toJson }}
+github = true
+{{ end -}}
