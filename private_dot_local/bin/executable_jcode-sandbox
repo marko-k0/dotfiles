@@ -67,6 +67,11 @@ esac
 # It must not live under $STATE or the workspace: both are writable inside the
 # sandbox, and a bind of a parent path would shadow the sockets mounted over it.
 RUNDIR="${JCODE_SANDBOX_RUNDIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/jcode-sandbox}"
+# Logs the host writes live outside $STATE for the same reason the cache does:
+# $STATE is writable inside the sandbox, so a session there can replace a log
+# with a symlink and the next launch's redirect would truncate whatever it
+# points at. A directory the sandbox is never given cannot be prepared that way.
+LOGDIR="${JCODE_SANDBOX_LOGDIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox-logs}"
 ALLOWLIST="${JCODE_SANDBOX_ALLOWLIST:-${XDG_CONFIG_HOME:-$HOME/.config}/jcode-sandbox/allowlist}"
 EGRESS_PROXY="${JCODE_SANDBOX_EGRESS:-$HOME/.local/bin/jcode-sandbox-egress}"
 # Extra doors, "name=port" separated by commas, e.g. api=8095 for a keyed API
@@ -92,6 +97,13 @@ resolve_tool() {
     if [ -n "$candidate" ] && [ "$(basename "$(readlink -f "$candidate")")" = mise ]; then
         candidate="$(mise which "$name" 2>/dev/null | tail -1)"
     fi
+    # A tool declared with a backend prefix (`http:gost`, `aqua:o/r`) has no
+    # bare-name shim, so `mise which <name>` fails and the shim it leaves behind
+    # errors when run. Look in the install tree instead, newest version last.
+    if [ -z "$candidate" ]; then
+        candidate="$(find "${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs" \
+            -maxdepth 3 -type f -name "$name" 2>/dev/null | sort | tail -1)"
+    fi
     if [ -n "$candidate" ]; then
         readlink -f "$candidate"
     fi
@@ -111,6 +123,12 @@ if [ "$NETWORK" = "isolated" ]; then
     GOST_BIN="$(resolve_tool "${JCODE_SANDBOX_GOST:-}" gost)"
     [ -n "$GOST_BIN" ] && [ -x "$GOST_BIN" ] ||
         die "gost not found (mise installs the pinned version: chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
+    # v2 cannot bind or dial unix sockets, and a second gost can be installed
+    # under another backend, so the binary is what gets checked, not the name.
+    case "$("$GOST_BIN" -V 2>/dev/null)" in
+        "gost 3."*) ;;
+        *) die "gost at $GOST_BIN is not v3 ($("$GOST_BIN" -V 2>&1 | head -1)); the relays need unix sockets, so pin http:gost 3.x and re-apply" ;;
+    esac
     [ -x "$EGRESS_PROXY" ] ||
         die "egress proxy $EGRESS_PROXY missing (chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
 fi
@@ -162,13 +180,22 @@ fi
 # The per-session socket directory, and the host-side processes serving it.
 SOCKDIR=""
 HOST_PIDS=()
+LAUNCHER=""
 
 net_down() {
+    # A trap has to run every line: a helper that is already gone makes `kill`
+    # fail, and under `set -e` that used to abort the cleanup halfway, leaving
+    # the session directory behind.
+    set +e
     local pid
     for pid in "${HOST_PIDS[@]:-}"; do
         [ -n "$pid" ] && kill "$pid" 2>/dev/null
     done
     HOST_PIDS=()
+    if [ -n "$LAUNCHER" ]; then
+        rm -f "$LAUNCHER"
+    fi
+    LAUNCHER=""
     if [ -n "$SOCKDIR" ] && [ -d "$SOCKDIR" ]; then
         rm -rf "$SOCKDIR"
     fi
@@ -213,7 +240,7 @@ net_up() {
         ( umask 077; exec "$GOST_BIN" \
             -L "unix://$SOCKDIR/${DOOR_NAMES[$i]}.sock" \
             -F "tcp://127.0.0.1:${DOOR_PORTS[$i]}" ) \
-            >"$RUN/net-relay-${DOOR_NAMES[$i]}.log" 2>&1 &
+            >"$LOGDIR/net-relay-${DOOR_NAMES[$i]}.log" 2>&1 &
         HOST_PIDS+=("$!")
     done
 
@@ -222,9 +249,9 @@ net_up() {
     "$EGRESS_PROXY" \
         --socket "$SOCKDIR/web.sock" \
         --allowlist "$ALLOWLIST" \
-        --log "$RUN/net-egress.log" \
+        --log "$LOGDIR/net-egress.log" \
         --session "$(basename "$SOCKDIR")" \
-        >"$RUN/net-proxy.log" 2>&1 &
+        >"$LOGDIR/net-proxy.log" 2>&1 &
     HOST_PIDS+=("$!")
 
     # jcode comes up talking to these, so they have to exist first.
@@ -240,7 +267,7 @@ net_up() {
         sleep 0.05
         waited=$((waited + 1))
     done
-    die "the network doors did not appear under $SOCKDIR (see $RUN/net-relay-*.log and $RUN/net-proxy.log)"
+    die "the network doors did not appear under $SOCKDIR (see $LOGDIR/net-relay-*.log and $LOGDIR/net-proxy.log)"
 }
 
 # Inside the box: one gost per door turns each mounted socket back into the
@@ -249,7 +276,11 @@ net_up() {
 write_launcher() {
     local i
     umask 077
-    rm -f "$RUN/net-up.sh"
+    # One launcher per launch, created exclusively. A shared, rewritten file
+    # would let two overlapping launches read each other's door list, and a
+    # session that got there first could leave a symlink for it to follow.
+    LAUNCHER="$(mktemp "$RUN/net-up.XXXXXXXX.sh")" ||
+        die "could not create a launcher under $RUN"
     {
         printf '#!/bin/sh\n'
         printf '# Written by jcode-sandbox for this session.\n'
@@ -262,8 +293,8 @@ write_launcher() {
         printf '%s -L tcp://127.0.0.1:3128 -F unix:///run/jcode-sandbox/web.sock >"%s" 2>&1 &\n' \
             "$GOST_BIN" "$RUN/net-box-web.log"
         printf 'exec "$@"\n'
-    } >"$RUN/net-up.sh"
-    chmod 0700 "$RUN/net-up.sh"
+    } >"$LAUNCHER"
+    chmod 0700 "$LAUNCHER"
 }
 
 sandbox() {
@@ -339,15 +370,15 @@ prepare_state() {
     # $JHOME/config.toml is included on purpose: it is created below with a
     # redirect, and a dangling symlink there would make the host-side shell
     # create the link target outside the workspace instead. -L catches dangling
-    # links, which -e does not. $RUN/net-up.sh is the same problem: it is
-    # rewritten every launch and executed inside the box as its entry point.
-    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml" "$RUN/net-up.sh"; do
+    # links, which -e does not. The launcher used to need the same check; it is
+    # now created per launch with mktemp, which refuses to follow one.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$LOGDIR" "$JHOME/config.toml"; do
         if [ -L "$p" ]; then
             die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
     done
-    mkdir -p "$JHOME" "$RUN" "$CACHE"
-    chmod 0700 "$STATE" "$JHOME" "$RUN"
+    mkdir -p "$JHOME" "$RUN" "$CACHE" "$LOGDIR"
+    chmod 0700 "$STATE" "$JHOME" "$RUN" "$LOGDIR"
     # Placeholder only: the host's config.toml, when there is one, is
     # bind-mounted over it read-only, so nothing inside can rewrite provider
     # settings. Without a host config the sandbox still starts, providerless.
@@ -375,10 +406,10 @@ if [ "${1:-}" = "--status" ]; then
         if [ -n "$DOORS" ]; then
             printf 'extra doors: %s\n' "$DOORS"
         fi
-        net_up
         trap net_down EXIT
+        net_up
         printf '%s\n' '--- net-egress.log:'
-        tail -5 "$RUN/net-egress.log" 2>/dev/null || true
+        tail -5 "$LOGDIR/net-egress.log" 2>/dev/null || true
     fi
     sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
     exit 0
@@ -397,10 +428,12 @@ if [ "$NETWORK" = "isolated" ]; then
     if [ ! -r "$ALLOWLIST" ]; then
         warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
     fi
-    net_up
+    # Registered before net_up: a relay that dies mid-start used to exit with
+    # the survivors running and the session directory on disk.
     trap net_down EXIT
+    net_up
     write_launcher
-    sandbox /bin/sh "$RUN/net-up.sh" "$JCODE_BIN" --no-update "$@"
+    sandbox /bin/sh "$LAUNCHER" "$JCODE_BIN" --no-update "$@"
 else
     sandbox "$JCODE_BIN" --no-update "$@"
 fi

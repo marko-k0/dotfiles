@@ -95,7 +95,7 @@ class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         srv = self.server
         client = self.request
-        client.settimeout(CONNECT_TIMEOUT)
+        client.settimeout(srv.connect_timeout)
         reader = client.makefile("rb")
         try:
             line = reader.readline(8192).decode("latin-1").strip()
@@ -125,7 +125,7 @@ class Handler(socketserver.BaseRequestHandler):
             return
         port = int(port_text)
 
-        if port != 443:
+        if port not in srv.allowed_ports:
             client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
                            b"X-Denied: port\r\n\r\n")
             log_line(srv.log_path, [srv.session, "deny", "port", target])
@@ -147,7 +147,7 @@ class Handler(socketserver.BaseRequestHandler):
         # Every address the name resolves to has to be public. A name that
         # yields one private address is a rebinding attempt or a mistake, and
         # either way the tunnel is refused rather than picking a safer answer.
-        chosen = None
+        candidates = []
         for family, socktype, proto, _, sockaddr in infos:
             try:
                 ip = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
@@ -155,30 +155,48 @@ class Handler(socketserver.BaseRequestHandler):
                 client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
                 log_line(srv.log_path, [srv.session, "deny", "bad-address", host])
                 return
-            if not address_allowed(ip):
+            if not srv.allow_private and not address_allowed(ip):
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
                                b"X-Denied: private-address\r\n\r\n")
                 log_line(srv.log_path, [srv.session, "deny", "address", host, ip])
                 return
-            if chosen is None:
-                chosen = (family, socktype, proto, sockaddr, ip)
+            candidates.append((family, socktype, proto, sockaddr, ip))
 
-        if chosen is None:
+        if not candidates:
             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
             log_line(srv.log_path, [srv.session, "deny", "no-address", host])
             return
 
-        family, socktype, proto, sockaddr, ip = chosen
-        upstream = socket.socket(family, socktype, proto)
-        upstream.settimeout(CONNECT_TIMEOUT)
-        started = time.time()
-        try:
-            upstream.connect(sockaddr)
-        except OSError:
-            upstream.close()
+        # Every checked address is a candidate: a name whose first answer is
+        # unreachable (dual-stack hosts, a retired A record) is not a broken
+        # site, so the rest are tried before calling it one.
+        upstream = None
+        chosen = None
+        tried = []
+        for family, socktype, proto, sockaddr, ip in candidates:
+            sock = socket.socket(family, socktype, proto)
+            sock.settimeout(srv.connect_timeout)
+            try:
+                sock.connect(sockaddr)
+            except OSError as exc:
+                tried.append(f"{ip}:{exc.__class__.__name__}")
+                sock.close()
+                continue
+            upstream, chosen = sock, ip
+            break
+
+        if upstream is None:
             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
-            log_line(srv.log_path, [srv.session, "deny", "connect", host, ip])
+            log_line(srv.log_path, [srv.session, "deny", "connect", host,
+                                    ",".join(tried) or "-"])
             return
+
+        started = time.time()
+        # The tunnel is up, so the connect deadline must not outlive it: a pump
+        # blocked in recv raises once the timeout expires, which would cut any
+        # quiet transfer (a long download, an idle keep-alive) ten seconds in.
+        upstream.settimeout(None)
+        client.settimeout(None)
 
         client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         sent = [0]
@@ -207,7 +225,7 @@ class Handler(socketserver.BaseRequestHandler):
         pump(client, upstream, sent)
         back.join(timeout=1)
         upstream.close()
-        log_line(srv.log_path, [srv.session, "allow", host, ip,
+        log_line(srv.log_path, [srv.session, "allow", host, chosen,
                                 sent[0], received[0],
                                 int((time.time() - started) * 1000)])
 
@@ -226,6 +244,14 @@ def main():
     parser.add_argument("--allowlist", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--session", default="-")
+    parser.add_argument("--allow-port", type=int, action="append", metavar="PORT",
+                        help="Port a CONNECT may target. Repeatable, default 443 only.")
+    parser.add_argument("--allow-private-destinations", action="store_true",
+                        help="Skip the public-address guard. Local testing only: it "
+                             "reopens loopback and RFC1918 to whatever dials the socket.")
+    parser.add_argument("--connect-timeout", type=float, default=float(CONNECT_TIMEOUT),
+                        metavar="SECONDS",
+                        help="Deadline for the upstream connect (default 10).")
     args = parser.parse_args()
 
     exact, suffix, allow_all = load_allowlist(args.allowlist)
@@ -235,6 +261,9 @@ def main():
     os.chmod(args.socket, 0o600)
     srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
     srv.log_path, srv.session = args.log, args.session
+    srv.allowed_ports = set(args.allow_port or [443])
+    srv.allow_private = bool(args.allow_private_destinations)
+    srv.connect_timeout = max(0.1, float(args.connect_timeout))
     print(f"egress proxy on {args.socket}: "
           f"{'any host' if allow_all else f'{len(exact)} exact hosts, {len(suffix)} suffix entries'}",
           file=sys.stderr, flush=True)
