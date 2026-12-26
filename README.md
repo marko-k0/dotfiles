@@ -538,10 +538,12 @@ break the mount on a different machine: a keyring-backed `gh` login leaves `host
 without the token, and the sandbox has no D-Bus to read it back, so `gh` looks
 unauthenticated until the login is redone with `--insecure-storage`; and the git helper
 must stay host-scoped (`credential.https://github.com.helper`) instead of a global
-`credential.helper`, which would hand the token to whatever host a repo names. Moving
-the credential out of the sandbox is tracked separately: agentgateway already runs
-here for MCP and can inject an `Authorization` header from a file it holds, leaving a
-placeholder inside, but its credential wiring is unfinished, so the read-only grant
+`credential.helper`, which would hand the token to whatever host a repo names. This
+grant is a stopgap, not the design. agentgateway already runs here for MCP and can
+inject an `Authorization` header from a file it holds, so the plan is to put it in
+front of git and the GitHub API too. A sandboxed `git` or `gh` would then carry a
+placeholder, and the repo allow-list would be routes in its config rather than a
+scope on the token. That is blocked on its credential wiring, so the read-only mount
 stays until then.
 
 `cwd` is read-only by default, which is why the workspace is listed explicitly,
