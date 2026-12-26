@@ -103,7 +103,7 @@ resolve_tool() {
     # errors when run. Look in the install tree instead, newest version last.
     if [ -z "$candidate" ]; then
         candidate="$(find "${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs" \
-            -maxdepth 3 -type f -name "$name" 2>/dev/null | sort | tail -1)"
+            -maxdepth 3 -type f -name "$name" 2>/dev/null | sort -V | tail -1)"
     fi
     if [ -n "$candidate" ]; then
         readlink -f "$candidate"
@@ -163,13 +163,12 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
     fi
 done
 # Providers come from the host's config.toml when it exists. A machine that has
-# never run jcode has none yet, and bwrap aborts on a missing bind source. This
-# one is expanded after the $STATE bind: a later mount over a parent path would
-# shadow an earlier one, leaving the empty placeholder visible instead.
-CONFIG_RO=()
-if [ -r "$HOME/.jcode/config.toml" ]; then
-    CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
-fi
+# never run jcode has none yet, and bwrap aborts on a missing bind source, so
+# the alternative is an empty file the host keeps (see prepare_state).
+#
+# Nothing under $STATE is used as a bind source on purpose: a running session
+# can rewrite it, and a source it controls would change what the next launch
+# mounts. The placeholder for "no host config" lives in $HELPERDIR instead.
 # /run is a tmpfs here, and on Ubuntu /etc/resolv.conf is a symlink into it, so
 # the box gets a dangling resolver unless the stub is mounted too. That only
 # matters in shared mode: a private namespace has no 127.0.0.53 to ask, and the
@@ -184,10 +183,16 @@ if [ "$NETWORK" = shared ]; then
     done
 fi
 
-# The per-session socket directory, and the host-side processes serving it.
+# The per-session socket directory, the host-side processes serving it, and the
+# launch files the host writes and mounts read-only.
 SOCKDIR=""
 HOST_PIDS=()
 LAUNCHER=""
+# The launcher is mounted next to the door directory rather than in it, so that
+# /run/jcode-sandbox keeps meaning "exactly the doors this session was given".
+LAUNCHER_BOX="/run/jcode-sandbox-net-up.sh"
+HELPERDIR=""
+EMPTY_CONFIG=""
 
 net_down() {
     # A trap has to run every line: a helper that is already gone makes `kill`
@@ -199,14 +204,16 @@ net_down() {
         [ -n "$pid" ] && kill "$pid" 2>/dev/null
     done
     HOST_PIDS=()
-    if [ -n "$LAUNCHER" ]; then
-        rm -f "$LAUNCHER"
-    fi
-    LAUNCHER=""
     if [ -n "$SOCKDIR" ] && [ -d "$SOCKDIR" ]; then
         rm -rf "$SOCKDIR"
     fi
     SOCKDIR=""
+    if [ -n "$HELPERDIR" ] && [ -d "$HELPERDIR" ]; then
+        rm -rf "$HELPERDIR"
+    fi
+    HELPERDIR=""
+    EMPTY_CONFIG=""
+    LAUNCHER=""
     return 0
 }
 
@@ -233,6 +240,26 @@ net_up() {
             fi
             case "$port" in
                 *[!0-9]*) die "JCODE_SANDBOX_DOORS entry '$spec' has a non-numeric port" ;;
+            esac
+            # The name becomes a socket path, a log name and a line of the
+            # launcher script, so it is a name and nothing else.
+            case "$name" in
+                *[!A-Za-z0-9_-]*)
+                    die "JCODE_SANDBOX_DOORS name '$name' must be letters, digits, '-' or '_'" ;;
+                llm|web)
+                    die "JCODE_SANDBOX_DOORS name '$name' is reserved for a built-in door" ;;
+            esac
+            if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+                die "JCODE_SANDBOX_DOORS entry '$spec' has a port outside 1-65535"
+            fi
+            if [ "$port" -eq 3128 ]; then
+                die "JCODE_SANDBOX_DOORS entry '$spec' wants 3128, which is the egress door"
+            fi
+            case " ${DOOR_NAMES[*]} " in
+                *" $name "*) die "JCODE_SANDBOX_DOORS names '$name' twice" ;;
+            esac
+            case " ${DOOR_PORTS[*]} " in
+                *" $port "*) die "JCODE_SANDBOX_DOORS uses port $port twice" ;;
             esac
             DOOR_NAMES+=("$name")
             DOOR_PORTS+=("$port")
@@ -284,11 +311,11 @@ net_up() {
 write_launcher() {
     local i
     umask 077
-    # One launcher per launch, created exclusively. A shared, rewritten file
-    # would let two overlapping launches read each other's door list, and a
-    # session that got there first could leave a symlink for it to follow.
-    LAUNCHER="$(mktemp "$RUN/net-up.XXXXXXXX.sh")" ||
-        die "could not create a launcher under $RUN"
+    # One launcher per launch, created exclusively, in the helper directory: a
+    # file under $STATE is writable from inside a running session, which would
+    # let that session rewrite the next launch's relays.
+    LAUNCHER="$(mktemp "$HELPERDIR/net-up.XXXXXXXX.sh")" ||
+        die "could not create the launcher under $HELPERDIR"
     {
         printf '#!/bin/sh\n'
         printf '# Written by jcode-sandbox for this session.\n'
@@ -360,6 +387,10 @@ sandbox() {
         --setenv JCODE_RUNTIME_DIR "$RUN"
     )
     local net_args=()
+    local launcher_args=()
+    if [ -n "$LAUNCHER" ]; then
+        launcher_args=(--ro-bind "$LAUNCHER" "$LAUNCHER_BOX")
+    fi
     if [ "$NETWORK" = "isolated" ]; then
         # Only the sockets this session was granted, never the directory: the
         # parent would enumerate doors the session does not have.
@@ -383,10 +414,34 @@ sandbox() {
     fi
     # Cleared environment: the sandbox gets only the names listed here, so an
     # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
+    # The extra names are validated first: they are expanded as ${!name}, and
+    # neither globbing nor a name that is not an identifier is acceptable there.
+    local env_names=(LANG LC_ALL TZ)
+    local raw_name
+    if [ -n "${JCODE_SANDBOX_ENV_PASSTHROUGH:-}" ]; then
+        local extra=()
+        read -ra extra <<< "$JCODE_SANDBOX_ENV_PASSTHROUGH"
+        for raw_name in "${extra[@]}"; do
+            case "$raw_name" in
+                [A-Za-z_]*) ;;
+                *) die "JCODE_SANDBOX_ENV_PASSTHROUGH entry '$raw_name' is not a variable name" ;;
+            esac
+            case "$raw_name" in
+                *[!A-Za-z0-9_]*) die "JCODE_SANDBOX_ENV_PASSTHROUGH entry '$raw_name' is not a variable name" ;;
+            esac
+            env_names+=("$raw_name")
+        done
+    fi
     local name
-    for name in LANG LC_ALL TZ ${JCODE_SANDBOX_ENV_PASSTHROUGH:-}; do
+    for name in "${env_names[@]}"; do
         [ -n "${!name:-}" ] && env_args+=(--setenv "$name" "${!name}")
     done
+    local config_args=()
+    if [ -r "$HOME/.jcode/config.toml" ]; then
+        config_args=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
+    else
+        config_args=(--ro-bind "$EMPTY_CONFIG" "$JHOME/config.toml")
+    fi
     bwrap \
         --clearenv \
         "${env_args[@]}" \
@@ -407,9 +462,10 @@ sandbox() {
         "${OPTIONAL_RO[@]}" \
         "${JCODE_RO[@]}" \
         --bind "$STATE" "$STATE" \
-        "${CONFIG_RO[@]}" \
+        "${config_args[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
+        "${launcher_args[@]}" \
         "${net_args[@]}" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
         -- "$@"
@@ -421,28 +477,34 @@ prepare_state() {
     # one of these paths would make bwrap bind whatever it points at. That is
     # how a session could hand the next one the real $HOME as ~/.cache.
     local p
-    # $JHOME/config.toml is included on purpose: it is created below with a
-    # redirect, and a dangling symlink there would make the host-side shell
-    # create the link target outside the workspace instead. -L catches dangling
-    # links, which -e does not. The launcher used to need the same check; it is
-    # now created per launch with mktemp, which refuses to follow one.
-    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$LOGDIR" "$JHOME/config.toml"; do
+    # Every bind source a running session could reach lives outside $STATE
+    # ($CACHE, $LOGDIR, $RUNDIR), so these checks are about the shape of the
+    # tree rather than the exploit path: what a session can swap is a path
+    # inside $STATE, and nothing there is mounted from. -L catches dangling
+    # links, which -e does not.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$LOGDIR"; do
         if [ -L "$p" ]; then
             die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
     done
     mkdir -p "$JHOME" "$RUN" "$CACHE" "$LOGDIR"
     chmod 0700 "$STATE" "$JHOME" "$RUN" "$LOGDIR"
-    # Placeholder only: the host's config.toml, when there is one, is
-    # bind-mounted over it read-only, so nothing inside can rewrite provider
-    # settings. Without a host config the sandbox still starts, providerless.
-    if [ ! -e "$JHOME/config.toml" ] && [ ! -L "$JHOME/config.toml" ]; then
-        (umask 077 && : > "$JHOME/config.toml")
-    fi
+    # Everything the host creates and then hands to bwrap is written here, in a
+    # directory no session is ever given: a file a session can rewrite between
+    # creation and use is a file it can decide the contents of.
+    HELPERDIR="$(mktemp -d "$RUNDIR/helper.XXXXXXXX")" ||
+        die "could not create a helper directory under $RUNDIR"
+    chmod 0700 "$HELPERDIR"
+    # The empty stand-in for a host that has no config.toml yet; the host's own
+    # file is bound over it when it exists.
+    EMPTY_CONFIG="$HELPERDIR/config.toml"
+    (umask 077 && : > "$EMPTY_CONFIG") ||
+        die "could not create $EMPTY_CONFIG"
 }
 
 prepare_rundir() {
-    [ "$NETWORK" = "isolated" ] || return 0
+    # Created in both modes: the helper directory the launch files live in is a
+    # subdirectory of it, and shared mode needs that as much as isolated does.
     if [ -L "$RUNDIR" ]; then
         die "$RUNDIR is a symlink; remove it and retry"
     fi
@@ -450,22 +512,55 @@ prepare_rundir() {
     chmod 0700 "$RUNDIR"
 }
 
+# `--status` and `--exec` share the runner below, which needs these defined
+# before the status branch runs.
+BOX_PID=""
+# bwrap runs in the background so a signal is handled while it runs: bash runs a
+# trap only between commands, so with bwrap in the foreground a SIGTERM waited
+# until the box exited by itself, relays and session directory and all.
+run_box() {
+    local pid rc=0
+    # `<&0` on purpose: bash redirects an asynchronous command's stdin from
+    # /dev/null, and an interactive session needs the real one.
+    sandbox "$@" 0<&0 &
+    pid=$!
+    BOX_PID=$pid
+    wait "$pid" || rc=$?
+    BOX_PID=""
+    return "$rc"
+}
+
+on_signal() {
+    # The exit code says which signal arrived; the EXIT trap does the cleanup.
+    if [ -n "$BOX_PID" ]; then
+        kill -TERM "$BOX_PID" 2>/dev/null
+    fi
+    exit "$1"
+}
+
 if [ "${1:-}" = "--status" ]; then
-    prepare_state
     prepare_rundir
+    prepare_state
     printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
         "${JCODE_BIN:-not installed}" "$WORKSPACE" "$STATE" "$NETWORK"
+    # Registered whatever the mode: the helper directory is created either way,
+    # and a killed run must not leave it behind.
+    trap net_down EXIT
+    trap 'on_signal 130' INT
+    trap 'on_signal 143' TERM
     if [ "$NETWORK" = "isolated" ]; then
         printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
         if [ -n "$DOORS" ]; then
             printf 'extra doors: %s\n' "$DOORS"
         fi
-        trap net_down EXIT
         net_up
         printf '%s\n' '--- net-egress.log:'
         tail -5 "$LOGDIR/net-egress.log" 2>/dev/null || true
     fi
-    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
+    # From the workspace, not from wherever this was called: --status has to
+    # answer the same question from any directory, and the sandbox mounts only
+    # the cwd it is given.
+    ( cd "$WORKSPACE" && run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"' )
     exit 0
 fi
 
@@ -487,30 +582,32 @@ case "$PWD" in
     *) die "cwd $PWD is outside the sandbox workspace $WORKSPACE (set JCODE_SANDBOX_WORKSPACE to widen it)" ;;
 esac
 
-prepare_state
 prepare_rundir
+prepare_state
+# One trap for both modes, and signals too: a launch killed mid-startup used to
+# leave the relays and the session directory behind.
+trap net_down EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 if [ "$NETWORK" = "isolated" ]; then
     if [ ! -r "$ALLOWLIST" ]; then
         warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
     fi
-    # Registered before net_up: a relay that dies mid-start used to exit with
-    # the survivors running and the session directory on disk.
-    trap net_down EXIT
     net_up
     write_launcher
     if [ -n "$EXEC_MODE" ]; then
-        sandbox /bin/sh "$LAUNCHER" "$@"
+        run_box /bin/sh "$LAUNCHER_BOX" "$@"
     else
         [ -n "$JCODE_BIN" ] ||
             die "jcode not found (mise installs the pinned version: chezmoi apply)"
-        sandbox /bin/sh "$LAUNCHER" "$JCODE_BIN" --no-update "$@"
+        run_box /bin/sh "$LAUNCHER_BOX" "$JCODE_BIN" --no-update "$@"
     fi
 else
     if [ -n "$EXEC_MODE" ]; then
-        sandbox "$@"
+        run_box "$@"
     else
         [ -n "$JCODE_BIN" ] ||
             die "jcode not found (mise installs the pinned version: chezmoi apply)"
-        sandbox "$JCODE_BIN" --no-update "$@"
+        run_box "$JCODE_BIN" --no-update "$@"
     fi
 fi
