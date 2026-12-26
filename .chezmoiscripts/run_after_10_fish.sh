@@ -55,6 +55,9 @@ if ! fish -c 'functions -q fisher' 2>/dev/null; then
     # and then `fisher install` exits 127 - the hook dies over a 5xx. Fetch to a
     # file, check it is actually fisher, retry, and only then install.
     fisher_src="$(mktemp)"
+    # Removed on every path: a failed `source` or `fisher install` under `set -e`
+    # used to exit with the download still in the temporary directory.
+    trap 'rm -f "$fisher_src"' EXIT
     tries=0
     fetched=""
     while [ "$tries" -lt 3 ]; do
@@ -69,13 +72,11 @@ if ! fish -c 'functions -q fisher' 2>/dev/null; then
         sleep 3
     done
     if [ -z "$fetched" ]; then
-        rm -f "$fisher_src"
         echo "ERROR: could not fetch the fisher bootstrap script after 3 attempts" >&2
         exit 1
     fi
     # shellcheck disable=SC2016  # $argv is fish's, expanded by the shell this spawns
     fish -c 'source "$argv[1]"; and fisher install jorgebucaran/fisher' "$fisher_src"
-    rm -f "$fisher_src"
 fi
 fish -c 'fisher update'
 log "Fisher and plugins up to date"

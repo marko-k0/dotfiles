@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from importlib.machinery import SourceFileLoader
 
@@ -499,10 +500,68 @@ def check_reset(work):
         stop(proc)
 
 
+def check_high_fd(proxy):
+    """The pump has to work past FD_SETSIZE, which select() refuses.
+
+    A busy session reaches descriptor numbers above 1024 with a few hundred
+    tunnels, and the old select() call failed there after the 200 had been
+    sent. Here a real socket is pushed above the limit and pumped.
+    """
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = max(soft, 1100)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError):
+        print("SKIP  the pump past FD_SETSIZE (cannot raise the file limit)")
+        return
+
+    fillers = []
+    try:
+        src, peer = socket.socketpair()
+        while src.fileno() < 1100:
+            fillers.append(open(os.devnull, "rb"))
+            src, peer = socket.socketpair()
+        check("the test socket is above FD_SETSIZE", src.fileno() >= 1024,
+              f"fd={src.fileno()}")
+        dst, sink = socket.socketpair()
+        wake_r, wake_w = socket.socketpair()
+        counter = [0]
+        failures = []
+
+        def run():
+            try:
+                proxy.pump(src, dst, counter, wake_r, wake_w)
+            except Exception as exc:  # noqa: BLE001 - the point is no exception
+                failures.append(repr(exc))
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        peer.sendall(b"past-fd-setsize")
+        got = b""
+        while len(got) < len(b"past-fd-setsize"):
+            chunk = sink.recv(4096)
+            if not chunk:
+                break
+            got += chunk
+        peer.shutdown(socket.SHUT_WR)
+        worker.join(5)
+        check("a tunnel above FD_SETSIZE still carries bytes",
+              got == b"past-fd-setsize" and not failures,
+              failures[0] if failures else got.decode("latin-1", "replace"))
+        for sock_obj in (src, peer, dst, sink, wake_r, wake_w):
+            sock_obj.close()
+    finally:
+        for handle in fillers:
+            handle.close()
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
 def main():
     proxy = load_proxy()
     check_policy(proxy)
     check_log_fields(proxy)
+    check_high_fd(proxy)
     with tempfile.TemporaryDirectory() as work:
         check_live(work)
         check_tunnel(work)

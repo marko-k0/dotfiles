@@ -21,7 +21,7 @@ An empty or missing allowlist denies everything: this fails closed.
 import argparse
 import ipaddress
 import os
-import select
+import selectors
 import socket
 import socketserver
 import sys
@@ -173,6 +173,53 @@ def read_head(sock):
             raise HeadTooLarge
 
 
+def pump(src, dst, counter, wake_r, wake_w, initial=b""):
+    """Copy src to dst until EOF, without getting stuck on a reset.
+
+    The wait is a selector rather than select(): select() refuses a descriptor
+    number at or above FD_SETSIZE (1024 on Linux), which a busy session reaches
+    with a few hundred tunnels, and it fails after the 200 has already been
+    sent. wake_r/wake_w carry a failure across to the other direction, because
+    closing a socket does not wake a recv blocked in a different thread.
+    """
+    sel = selectors.DefaultSelector()
+    try:
+        sel.register(src, selectors.EVENT_READ)
+        sel.register(wake_r, selectors.EVENT_READ)
+        # Bytes the client sent before it saw the 200 belong upstream, and are
+        # sent from inside the pump so a failure here ends the tunnel the same
+        # way any other write failure does.
+        if initial:
+            dst.sendall(initial)
+            counter[0] += len(initial)
+        while True:
+            events = sel.select()
+            if any(key.fileobj is wake_r for key, _ in events):
+                break
+            chunk = src.recv(65536)
+            if not chunk:
+                break
+            dst.sendall(chunk)
+            counter[0] += len(chunk)
+    except OSError:
+        # A reset is not a half-close: nothing moves either way again, so the
+        # other direction is told to stop instead of sitting in recv for as long
+        # as the far side stays quiet, which after a reset is forever.
+        try:
+            wake_w.send(b"x")
+        except OSError:
+            pass
+    finally:
+        sel.close()
+        try:
+            # Half-close, not teardown. A client that finished its request is
+            # not a closed connection: shutting both sockets down here used to
+            # cut the response that was still coming back.
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         srv = self.server
@@ -289,50 +336,13 @@ class Handler(socketserver.BaseRequestHandler):
         # shutting down a socket does not wake a recv that another thread is
         # already blocked in. The pumps wait on their socket and this pipe
         # together, so a failure can be handed across.
-        wake = socket.socketpair()
+        wake_r, wake_w = socket.socketpair()
 
-        def pump(src, dst, counter, initial=b""):
-            broken = False
-            try:
-                # Bytes the client sent before it saw the 200 belong upstream,
-                # and are sent from inside the pump so a failure here ends the
-                # tunnel the same way any other write failure does.
-                if initial:
-                    dst.sendall(initial)
-                    counter[0] += len(initial)
-                while True:
-                    readable, _, _ = select.select([src, wake[0]], [], [])
-                    if wake[0] in readable:
-                        break
-                    chunk = src.recv(65536)
-                    if not chunk:
-                        break
-                    dst.sendall(chunk)
-                    counter[0] += len(chunk)
-            except OSError:
-                broken = True
-                # A reset is not a half-close: nothing moves either way again,
-                # so the other direction is told to stop instead of sitting in
-                # recv for as long as the far side stays quiet, which after a
-                # reset is forever.
-                try:
-                    wake[1].send(b"x")
-                except OSError:
-                    pass
-            finally:
-                try:
-                    # Half-close, not teardown. A client that finished its
-                    # request is not a closed connection: shutting both sockets
-                    # down here used to cut the response that was still coming
-                    # back.
-                    dst.shutdown(socket.SHUT_WR)
-                except OSError:
-                    pass
-
-        back = threading.Thread(target=pump, args=(upstream, client, received),
-                                daemon=True)
+        back = threading.Thread(
+            target=pump, args=(upstream, client, received, wake_r, wake_w),
+            daemon=True)
         back.start()
-        pump(client, upstream, sent, leftover)
+        pump(client, upstream, sent, wake_r, wake_w, leftover)
         # The client is done sending; give the response the rest of the budget
         # rather than a second. An abandoned tunnel is released by the deadline.
         back.join(PUMP_GRACE)
@@ -340,8 +350,8 @@ class Handler(socketserver.BaseRequestHandler):
         # returns; closing the upstream here also releases a back pump still
         # waiting in recv.
         upstream.close()
-        wake[0].close()
-        wake[1].close()
+        wake_r.close()
+        wake_w.close()
         log_line(srv.log_path, [srv.session, "close", host,
                                 sent[0], received[0],
                                 int((time.time() - started) * 1000)])
