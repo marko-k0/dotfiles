@@ -415,6 +415,17 @@ origin has to be in `omnigent_origins`: the proxy alone is not enough, because
 the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
 listed there.
 
+**Who can reach that port.** `tailscale serve` has no allowlist of its own, so
+once it is up every device on the tailnet can open
+`https://<host>.<tailnet>.ts.net`. Limiting it to particular devices is a
+tailnet policy change, not a flag: in the admin console's Access Controls, add
+a grant for `tcp:443` to the node as destination. The node has to be tagged for
+that to bite, because the default policy grants `autogroup:self` to
+`autogroup:self` and tagged nodes fall outside it; ACLs are allow-lists with no
+deny, so a narrower rule for a port the broad grant already covers changes
+nothing. `tailscale funnel` is the opposite direction: it publishes the port to
+the internet, where these ACLs do not apply at all.
+
 The guard that answers `403 ... requires a trusted Origin header` reads
 `OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
 config-file key for it. `config.fish` exports it from the same
@@ -425,6 +436,42 @@ plain restart picks up a changed origin list. That restart has to keep the
 profiles from the picker. A server started from anything else (nohup, cron, a
 non-interactive ssh) needs the variable passed explicitly, or started from
 fish.
+
+**Authentication.** By default this server is a single-user local host: it boots
+with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
+`local` user and asks for no credentials at all. Two measurements follow from
+that. A sandboxed agent shares the network namespace (the wrapper does not
+unshare it), so the API is reachable from inside the sandbox, and the host-side
+readers it exposes are not covered by the bwrap policy: from inside a
+`jcode-sandbox` box, `GET /v1/hosts` answers `200` and
+`GET /v1/hosts/<id>/filesystem/etc` lists the host's `/etc`. And because
+`tailscale serve` proxies the port, any device on the tailnet gets the same
+access without a browser (verified from another node: `200`, `/etc` listed).
+
+`config.fish` therefore exports `OMNIGENT_AUTH_ENABLED=1` wherever
+`omnigent = true`. That boots the server in accounts mode, where an
+unauthenticated request gets `401 {"code":"unauthorized"}` instead, from
+loopback and from the tailnet alike.
+
+The admin account is created on the first boot that sees
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME`): export it for that one start, then
+unset it. The password is not managed here and never belongs in this repo. Sign
+in with `omni login <server-url>` for the CLI or through the web UI; later
+requests carry the cookie, so each machine needs that login once, and the host
+daemon needs it too. The admin username defaults to the OS user that booted the
+server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), `POST /auth/login`
+returns a JWT that API clients send as `Authorization: Bearer`, and the signing
+key is generated once and kept in the data directory, so a restart does not log
+you out. The omnigent hook reads that stored token too, so an apply still reports
+which sandboxed profiles the running server has; without a login it says it could
+not check instead of pretending a restart is due.
+
+Two consequences. The auth mode is part of the server's config signature, so a
+shell that starts the server without the export respawns it in single-user mode
+and the 401 goes away: keep the export wherever the server is started, which is
+what `config.fish` does. And a sandboxed session that must call the API has to
+be given a credential deliberately, which is the point.
 
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.

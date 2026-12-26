@@ -40,6 +40,18 @@ set -gx HARNESS_ACP_PROMPT_TIMEOUT_S 900
 set -gx OMNIGENT_WS_ALLOWED_ORIGINS "{{ join "," . }}"
 {{- end }}
 {{- end }}
+{{- if (and (hasKey . "omnigent") .omnigent) }}
+
+# Accounts-mode auth. Without this the server boots with OMNIGENT_LOCAL_SINGLE_USER
+# and serves every request as the reserved `local` user, with no credentials.
+# Any local process gets the whole API that way, and a sandbox only hides files
+# from the agent's own process, not from the host-side API it can still reach on
+# 127.0.0.1; behind `tailscale serve` the same applies to every tailnet device.
+# The admin password is not managed here: export
+# OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD for the first boot only, then sign in
+# with `omni login` or the web UI.
+set -gx OMNIGENT_AUTH_ENABLED 1
+{{- end }}
 
 if status is-interactive
     # Commands to run in interactive sessions can go here
