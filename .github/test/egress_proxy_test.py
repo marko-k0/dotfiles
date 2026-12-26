@@ -134,13 +134,30 @@ def check_policy(proxy):
     refused = ["127.0.0.1", "127.1.2.3", "0.0.0.0", "10.1.2.3", "172.16.0.1",
                "192.168.1.1", "169.254.169.254", "100.64.0.1", "100.127.255.254",
                "224.0.0.1", "240.0.0.1", "::1", "fd00::1", "fe80::1",
-               "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:100.64.0.1"]
+               "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:100.64.0.1",
+               # Addresses that carry an IPv4 address inside an IPv6 one. A host
+               # with NAT64 would otherwise reach RFC1918 through the prefix.
+               "::ffff:169.254.169.254", "64:ff9b::a00:1", "64:ff9b:1::a00:1",
+               "2002:7f00:1::"]
     for literal in allowed:
         check(f"guard allows the public address {literal}",
               proxy.address_allowed(ipaddress.ip_address(literal)))
     for literal in refused:
         check(f"guard refuses the private address {literal}",
               not proxy.address_allowed(ipaddress.ip_address(literal)))
+
+
+def check_log_fields(proxy):
+    """The audit log is tab separated and line oriented: neither may be forged."""
+    fields = ["session", "PRI\tdeny\tallowlist\tvictim", "line\rwith\rreturns",
+              "null\x00and\x1bbell", """quote"""]
+    rendered = [proxy.log_field(f) for f in fields]
+    check("a tab in a field is escaped", "\t" not in rendered[1], rendered[1])
+    check("a carriage return is escaped", "\r" not in rendered[2], rendered[2])
+    check("other control characters are escaped",
+          "\x00" not in rendered[3] and "\x1b" not in rendered[3], rendered[3])
+    check("an escaped field is still readable",
+          rendered[1].startswith("PRI") and "deny" in rendered[1], rendered[1])
 
 
 def check_live(work):
@@ -169,14 +186,29 @@ def check_live(work):
         body = request(sock, connect_line("10.0.0.1", 443))
         check("allowlisted private address is refused",
               "X-Denied: not-allowlisted" in body, body.splitlines()[0] if body else "")
+
+        # A head that never reaches its blank line inside the budget used to be
+        # forwarded as if it were a finished CONNECT, upstream headers and all.
+        many = (b"CONNECT example.com:443 HTTP/1.1\r\n"
+                + b"X-Pad: y\r\n" * 200 + b"\r\n")
+        body = request(sock, many)
+        check("an over-long head is refused with 431",
+              body.startswith("HTTP/1.1 431"), body.splitlines()[0] if body else "")
+
+        # The audit log is the record of what happened; a request line that
+        # carries tabs must not be able to add a row that did not.
+        request(sock, b"PRI\tdeny\tallowlist\tvictim\r\nHost: x\r\n\r\n")
     finally:
         stop(proc)
 
     with open(log, encoding="utf-8") as fh:
         audit = fh.read()
-    for reason in ("non-connect", "port", "allowlist", "address"):
+    for reason in ("non-connect", "port", "allowlist", "address", "headers"):
         check(f"audit records the {reason} refusal",
               f"deny\t{reason}" in audit)
+    forged = [row for row in audit.splitlines() if "deny\tallowlist\tvictim" in row]
+    check("a request line cannot forge an audit row", not forged,
+          json.dumps(forged[:1]))
 
     # Fail closed: no allowlist entries means no host is reachable.
     proc, sock, log = start(work, [], "empty")
@@ -283,8 +315,9 @@ def check_tunnel(work):
         check("upstream bytes reach the client", back == b"pong-back",
               back[:40].decode("latin-1", "replace"))
 
-        # The audit line is written when the tunnel closes, so close both ends
-        # and give the handler a moment before the proxy is stopped.
+        # The audit line is written when the decision is made; the byte counts
+        # arrive in a close line once the tunnel ends, so close both ends and
+        # give the handler a moment before the proxy is stopped.
         client.close()
         client = None
         server_side.close()
@@ -293,7 +326,7 @@ def check_tunnel(work):
         while time.time() < deadline:
             with open(log, encoding="utf-8") as fh:
                 audit = fh.read()
-            if "allow\t127.0.0.1" in audit:
+            if "close\t127.0.0.1" in audit:
                 break
             time.sleep(0.05)
     finally:
@@ -306,17 +339,125 @@ def check_tunnel(work):
     sent = str(len(b"ping-through-the-tunnel"))
     received = str(len(b"pong-back"))
     counts = [line.split("\t")[-3:-1]
-              for line in audit.splitlines() if "allow\t" in line]
-    check("audit carries both byte counts on one line",
+              for line in audit.splitlines() if "close\t" in line]
+    check("the close line carries both byte counts",
           any(pair == [sent, received] for pair in counts), json.dumps(counts))
+
+
+def read_response(sock, split=True):
+    """Read the proxy's 200 reply, leaving anything after it alone."""
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        reply += chunk
+    if not split:
+        return reply
+    head, _, rest = reply.partition(b"\r\n\r\n")
+    return head, rest
+
+
+def listener():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    sock.settimeout(10)
+    return sock, sock.getsockname()[1]
+
+
+def check_tunnel_edges(work):
+    """The two framing cases a pump that ignores TCP semantics gets wrong."""
+    payload = b"first-flight-pipelined-with-connect"
+    upstream, port = listener()
+    proc, sock, log = start(work, ["*"], "pipelined",
+                            extra=("--allow-private-destinations",
+                                   "--allow-port", str(port), "--connect-timeout", "1"))
+    client = None
+    server_side = None
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(10)
+        client.connect(sock)
+        # One write: the CONNECT head and the first bytes of the tunnel together.
+        # A buffered reader holds the tail and the tunnel then carries nothing.
+        client.sendall(connect_line("127.0.0.1", port) + payload)
+        head, rest = read_response(client)
+        check("the tunnel is established", head.startswith(b"HTTP/1.1 200"),
+              head.split(b"\r\n")[0].decode("latin-1", "replace"))
+        server_side, _ = upstream.accept()
+        server_side.settimeout(10)
+        got = rest
+        while len(got) < len(payload):
+            chunk = server_side.recv(4096)
+            if not chunk:
+                break
+            got += chunk
+        check("bytes pipelined with the CONNECT reach the upstream", got == payload,
+              got[:48].decode("latin-1", "replace"))
+    finally:
+        for sock_obj in (client, server_side, upstream):
+            if sock_obj is not None:
+                sock_obj.close()
+        stop(proc)
+
+    # A client that half-closes has finished sending, not finished reading: the
+    # response still has to arrive. Tearing both sockets down on EOF loses it.
+    upstream, port = listener()
+    proc, sock, log = start(work, ["*"], "halfclose",
+                            extra=("--allow-private-destinations",
+                                   "--allow-port", str(port), "--connect-timeout", "1"))
+    client = None
+    server_side = None
+    reply = b""
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(10)
+        client.connect(sock)
+        client.sendall(connect_line("127.0.0.1", port)
+                       + b"a-request-whose-body-ends-here")
+        # Half-close before reading: the point is that a client which finished
+        # sending still receives its answer, so the close has to come first.
+        client.shutdown(socket.SHUT_WR)
+        head, rest = read_response(client)
+        check("the half-close tunnel is established", head.startswith(b"HTTP/1.1 200"),
+              head.split(b"\r\n")[0].decode("latin-1", "replace"))
+        server_side, _ = upstream.accept()
+        server_side.settimeout(10)
+        seen = rest
+        while True:
+            chunk = server_side.recv(4096)
+            if not chunk:
+                break
+            seen += chunk
+        check("the upstream sees the client's half-close",
+              seen == b"a-request-whose-body-ends-here",
+              seen[:48].decode("latin-1", "replace"))
+        server_side.sendall(b"response-after-half-close")
+        while len(reply) < len(b"response-after-half-close"):
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            reply += chunk
+        check("the response survives the client's half-close",
+              reply == b"response-after-half-close",
+              reply[:48].decode("latin-1", "replace") or "(nothing came back)")
+    finally:
+        for sock_obj in (client, server_side, upstream):
+            if sock_obj is not None:
+                sock_obj.close()
+        stop(proc)
 
 
 def main():
     proxy = load_proxy()
     check_policy(proxy)
+    check_log_fields(proxy)
     with tempfile.TemporaryDirectory() as work:
         check_live(work)
         check_tunnel(work)
+        check_tunnel_edges(work)
 
     if FAILURES:
         print(json.dumps({"failed": FAILURES}))
