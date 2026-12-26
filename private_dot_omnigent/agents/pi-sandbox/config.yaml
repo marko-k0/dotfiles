@@ -16,5 +16,5 @@ os_env:
   cwd: .
   sandbox:
     write_paths: [".", "~/.omnigent/pi-native"]
-    read_paths: ["~/.pi", "~/.omnigent/pi-native", "~/.local/share/mise", "~/.local/bin"]
+    read_paths: ["~/.pi", "~/.omnigent/pi-native", "~/.local/share/mise", "~/.local/bin", "~/.config/gh"]
     allow_network: true
