@@ -689,8 +689,11 @@ just closed. That holds for
 `*` too: it means the public internet, not everything, because the door is still
 CONNECT-only on port 443 and every answer is still checked, whether the target
 was named or written as a literal in either address family. Every decision goes
-to `~/.local/state/jcode-sandbox/run/net-egress.log` with the session, host,
-address and byte counts.
+to `~/.local/state/jcode-sandbox-logs/net-egress.log` (`JCODE_SANDBOX_LOGDIR`
+moves the directory) with the session, host, address and byte counts. Those logs
+sit outside `~/.local/state/jcode-sandbox` on purpose: the state directory is
+writable inside the sandbox, so a log the host appends to must not be something a
+session can replace with a symlink.
 
 What a session loses, even with `*`: anything that is not HTTPS on port 443
 (plain `http://` mirrors, `git://`, ssh remotes), and any client that ignores

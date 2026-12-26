@@ -298,10 +298,12 @@ def check_tunnel(work):
         stop(proc)
 
     check("audit records the allowed tunnel", "allow\t127.0.0.1" in audit)
-    check("audit carries both byte counts",
-          any(part.strip().isdigit() and int(part) > 0
-              for line in audit.splitlines() if "allow\t" in line
-              for part in line.split("\t")[-3:-1]))
+    sent = str(len(b"ping-through-the-tunnel"))
+    received = str(len(b"pong-back"))
+    counts = [line.split("\t")[-3:-1]
+              for line in audit.splitlines() if "allow\t" in line]
+    check("audit carries both byte counts on one line",
+          any(pair == [sent, received] for pair in counts), json.dumps(counts))
 
 
 def main():
