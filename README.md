@@ -599,10 +599,20 @@ Mount list, which is the whole policy:
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
+| `~/.config/gh` (if present) | ro | `gh` and `git` over https authenticate as the host user |
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
 | `/run/jcode-sandbox/*.sock`, one per door | ro | the network it is allowed to have, see below |
+
+The gh mount is the token decision, made visible: the box can read the host's
+`hosts.yml`, so `gh pr list` and `git ls-remote https://…` work with the host's
+own credential helper (measured inside the isolated sandbox: `gh api user`
+returns the login, `git ls-remote` returns a commit, through the proxy). The
+trade is the obvious one: anything in the session can read that token, so scope
+the login instead of treating the sandbox as a boundary. A host that keeps the
+token in a keyring and not in `hosts.yml` gets a `gh` that is installed and
+unauthenticated, which looks like a bug and is not.
 
 Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
 `$HOME` (it holds no copy), only for what a tool writes into it, which is why it

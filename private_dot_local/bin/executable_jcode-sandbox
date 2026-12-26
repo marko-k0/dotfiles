@@ -120,6 +120,16 @@ OPTIONAL_RO=()
 if [ -e "$HOME/.gitconfig" ]; then
     OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
 fi
+# gh credentials, when the host has any: read-only, so `gh` and `git` over https
+# authenticate as the host user inside the box. This is the same trade ai-jail
+# makes with `github = true`, and the honest reading of it is that the token is
+# readable by anything in the session: scope the login (a fine-grained PAT, or a
+# token from `gh auth login --scopes`) rather than treating it as a boundary.
+# A host that keeps the token in a keyring and not in hosts.yml gets a `gh` that
+# is installed but unauthenticated, which is the failure that looks like a bug.
+if [ -e "$HOME/.config/gh" ]; then
+    OPTIONAL_RO+=(--ro-bind "$HOME/.config/gh" "$HOME/.config/gh")
+fi
 # The toolchain mounts are optional for the same reason: a home without them (a
 # minimal box, or a scratch HOME in a test) must not become a bwrap abort.
 for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
@@ -134,6 +144,19 @@ done
 CONFIG_RO=()
 if [ -r "$HOME/.jcode/config.toml" ]; then
     CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
+fi
+# /run is a tmpfs here, and on Ubuntu /etc/resolv.conf is a symlink into it, so
+# the box gets a dangling resolver unless the stub is mounted too. That only
+# matters in shared mode: a private namespace has no 127.0.0.53 to ask, and the
+# egress proxy resolves names on the host instead. Without this, shared mode
+# looks like a broken network rather than a shared one.
+RESOLV_RO=()
+if [ "$NETWORK" = shared ]; then
+    for d in /run/systemd/resolve /etc/resolv.conf; do
+        if [ -e "$d" ]; then
+            RESOLV_RO+=(--ro-bind "$d" "$d")
+        fi
+    done
 fi
 
 # The per-session socket directory, and the host-side processes serving it.
@@ -292,6 +315,7 @@ sandbox() {
         --proc /proc \
         --tmpfs /tmp \
         --tmpfs /run \
+        "${RESOLV_RO[@]}" \
         --size "$HOME_TMPFS_BYTES" \
         --tmpfs "$HOME" \
         --bind "$CACHE" "$HOME/.cache" \
