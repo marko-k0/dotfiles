@@ -26,7 +26,7 @@ os_env:
   cwd: .
   sandbox:
     write_paths: [".", "~/.claude"]
-    read_paths: ["~/.claude", "~/.claude.json", "~/.local/share/mise", "~/.local/bin"]
+    read_paths: ["~/.claude", "~/.claude.json", "~/.local/share/mise", "~/.local/bin", "~/.config/gh"]
     # The gateway is loopback, and worker egress_rules are only implemented for
     # Codex and the Claude SDK, so this harness gets a plain on/off switch.
     allow_network: true
