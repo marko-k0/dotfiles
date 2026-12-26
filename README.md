@@ -531,6 +531,19 @@ sandbox (the `IS_SANDBOX=1` host image) none of this applies: there omnigent's o
 credential broker installs a `git credential.helper` that fetches the token per
 operation and writes `hosts.yml` for `gh` from the server's credential endpoint.
 
+The login is a user OAuth token because `gh project` on a project you own cannot be
+reached with a fine-grained PAT, so `repo` is as narrow as this gets while Projects v2
+works; a tighter boundary has to come from a proxy rather than the token. Two things
+break the mount on a different machine: a keyring-backed `gh` login leaves `hosts.yml`
+without the token, and the sandbox has no D-Bus to read it back, so `gh` looks
+unauthenticated until the login is redone with `--insecure-storage`; and the git helper
+must stay host-scoped (`credential.https://github.com.helper`) instead of a global
+`credential.helper`, which would hand the token to whatever host a repo names. Moving
+the credential out of the sandbox is tracked separately: agentgateway already runs
+here for MCP and can inject an `Authorization` header from a file it holds, leaving a
+placeholder inside, but its credential wiring is unfinished, so the read-only grant
+stays until then.
+
 `cwd` is read-only by default, which is why the workspace is listed explicitly,
 and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
 so a broad read grant cannot reach `~/.ssh`. Three constraints from omnigent's
