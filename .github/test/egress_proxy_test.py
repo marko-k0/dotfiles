@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -459,6 +460,45 @@ def check_tunnel_edges(work):
         stop(proc)
 
 
+def check_reset(work):
+    """An upstream reset has to release both directions, not half of one."""
+    upstream, port = listener()
+    proc, sock, log = start(work, ["*"], "reset",
+                            extra=("--allow-private-destinations",
+                                   "--allow-port", str(port), "--connect-timeout", "1"))
+    client = None
+    audit = ""
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(10)
+        client.connect(sock)
+        client.sendall(connect_line("127.0.0.1", port))
+        head, _ = read_response(client)
+        check("the reset tunnel is established", head.startswith(b"HTTP/1.1 200"),
+              head.split(b"\r\n")[0].decode("latin-1", "replace"))
+        server_side, _ = upstream.accept()
+        # A close with SO_LINGER 0 sends a reset, which is not an orderly EOF.
+        server_side.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                               struct.pack("ii", 1, 0))
+        server_side.close()
+        # The handler must return on its own: if the reset only half-closed, the
+        # forward pump stays blocked in recv and the close line never lands.
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            with open(log, encoding="utf-8") as fh:
+                audit = fh.read()
+            if "close\t127.0.0.1" in audit:
+                break
+            time.sleep(0.05)
+        check("the tunnel is logged as closed after a reset",
+              "close\t127.0.0.1" in audit, audit.splitlines()[-1] if audit else "(no log)")
+    finally:
+        if client is not None:
+            client.close()
+        upstream.close()
+        stop(proc)
+
+
 def main():
     proxy = load_proxy()
     check_policy(proxy)
@@ -467,6 +507,7 @@ def main():
         check_live(work)
         check_tunnel(work)
         check_tunnel_edges(work)
+        check_reset(work)
 
     if FAILURES:
         print(json.dumps({"failed": FAILURES}))

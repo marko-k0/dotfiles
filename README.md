@@ -714,7 +714,7 @@ Mount list, which is the whole policy:
 | Path | Mode | Why |
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
-| `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
+| `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`); the per-session socket directory is `$XDG_RUNTIME_DIR/jcode-sandbox`, or `$TMPDIR/jcode-sandbox-<uid>` on a host that has neither |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
 | `~/.config/gh` (if present) | ro | `gh` and `git` over https authenticate as the host user |
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
@@ -808,7 +808,11 @@ subdomains, or a bare `*` for any public host or address). It ships as a bare
 `*`, because a policy that has to be edited before a session can open a link
 costs more than it saves, and an empty or missing list still refuses
 everything. The address check is what makes the door worth having at all: a name that
-resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or IPv6 ULA is refused, so
+resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or IPv6 ULA is refused, and
+so is any address in an IPv6 prefix that carries an IPv4 one - NAT64's
+`64:ff9b::/96` and `64:ff9b:1::/48`, and 6to4's `2002::/16` - which is checked
+explicitly rather than left to the standard library, whose classification of
+those prefixes has changed between releases. So
 an allowlisted name cannot be used to reach the loopback services the namespace
 just closed. That holds for
 `*` too: it means the public internet, not everything, because the door is still
@@ -827,7 +831,9 @@ The door speaks just enough HTTP to refuse: a request head that runs past 64
 lines or 16 KiB is answered with `431` instead of being forwarded, bytes a
 client pipelines with its `CONNECT` are passed upstream rather than buffered
 away, and a client that half-closes ends that direction only, so a response
-still arrives.
+still arrives. A reset is the opposite case and ends both directions: an
+upstream that goes away is not waited on, because the alternative is a host
+thread parked in `recv` for as long as the far side stays quiet.
 
 What a session loses, even with `*`: anything that is not HTTPS on port 443
 (plain `http://` mirrors, `git://`, ssh remotes), and any client that ignores

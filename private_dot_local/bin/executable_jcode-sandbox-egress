@@ -21,6 +21,7 @@ An empty or missing allowlist denies everything: this fails closed.
 import argparse
 import ipaddress
 import os
+import select
 import socket
 import socketserver
 import sys
@@ -33,6 +34,16 @@ CONNECT_TIMEOUT = 10
 # How long one direction keeps running after the other side closed, so a request
 # that ends with a half-close still receives its response.
 PUMP_GRACE = 300
+# IPv6 prefixes that carry an IPv4 address: NAT64 well-known (RFC 6052), NAT64
+# local-use (RFC 8215) and 6to4 (RFC 3056). Listed explicitly because the
+# stdlib's private/reserved tables differ between Python releases - 6to4 is
+# classified on some and not on others - and a guard that depends on the
+# interpreter is not a guard.
+EMBEDDED_V4 = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("2002::/16"),
+)
 
 
 class HeadTooLarge(Exception):
@@ -113,6 +124,10 @@ def address_allowed(ip):
     cgnat = ipaddress.ip_network("100.64.0.0/10")
     if ip.version == 4 and ip in cgnat:
         return False
+    if ip.version == 6:
+        for net in EMBEDDED_V4:
+            if ip in net:
+                return False
     return True
 
 
@@ -270,7 +285,14 @@ class Handler(socketserver.BaseRequestHandler):
         sent = [0]
         received = [0]
 
+        # A reset in one direction has to stop the other one, and closing or
+        # shutting down a socket does not wake a recv that another thread is
+        # already blocked in. The pumps wait on their socket and this pipe
+        # together, so a failure can be handed across.
+        wake = socket.socketpair()
+
         def pump(src, dst, counter, initial=b""):
+            broken = False
             try:
                 # Bytes the client sent before it saw the 200 belong upstream,
                 # and are sent from inside the pump so a failure here ends the
@@ -279,18 +301,30 @@ class Handler(socketserver.BaseRequestHandler):
                     dst.sendall(initial)
                     counter[0] += len(initial)
                 while True:
+                    readable, _, _ = select.select([src, wake[0]], [], [])
+                    if wake[0] in readable:
+                        break
                     chunk = src.recv(65536)
                     if not chunk:
                         break
                     dst.sendall(chunk)
                     counter[0] += len(chunk)
             except OSError:
-                pass
-            finally:
-                # Half-close, not teardown. A client that finished its request
-                # is not a closed connection: shutting both sockets down here
-                # used to cut the response that was still coming back.
+                broken = True
+                # A reset is not a half-close: nothing moves either way again,
+                # so the other direction is told to stop instead of sitting in
+                # recv for as long as the far side stays quiet, which after a
+                # reset is forever.
                 try:
+                    wake[1].send(b"x")
+                except OSError:
+                    pass
+            finally:
+                try:
+                    # Half-close, not teardown. A client that finished its
+                    # request is not a closed connection: shutting both sockets
+                    # down here used to cut the response that was still coming
+                    # back.
                     dst.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass
@@ -306,6 +340,8 @@ class Handler(socketserver.BaseRequestHandler):
         # returns; closing the upstream here also releases a back pump still
         # waiting in recv.
         upstream.close()
+        wake[0].close()
+        wake[1].close()
         log_line(srv.log_path, [srv.session, "close", host,
                                 sent[0], received[0],
                                 int((time.time() - started) * 1000)])

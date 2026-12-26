@@ -67,7 +67,13 @@ esac
 # The relays and the proxy listen on unix sockets in a per-session directory.
 # It must not live under $STATE or the workspace: both are writable inside the
 # sandbox, and a bind of a parent path would shadow the sockets mounted over it.
-RUNDIR="${JCODE_SANDBOX_RUNDIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/jcode-sandbox}"
+if [ -n "${JCODE_SANDBOX_RUNDIR:-}" ]; then
+    RUNDIR="$JCODE_SANDBOX_RUNDIR"
+    RUNDIR_EXPLICIT=1
+else
+    RUNDIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/jcode-sandbox"
+    RUNDIR_EXPLICIT=0
+fi
 # Logs the host writes live outside $STATE for the same reason the cache does:
 # $STATE is writable inside the sandbox, so a session there can replace a log
 # with a symlink and the next launch's redirect would truncate whatever it
@@ -508,7 +514,21 @@ prepare_rundir() {
     if [ -L "$RUNDIR" ]; then
         die "$RUNDIR is a symlink; remove it and retry"
     fi
-    [ -d "$RUNDIR" ] || mkdir -p "$RUNDIR" || die "could not create $RUNDIR"
+    if ! mkdir -p "$RUNDIR" 2>/dev/null || [ ! -w "$RUNDIR" ]; then
+        # No $XDG_RUNTIME_DIR and no /run/user/<uid> to create: an ordinary user
+        # cannot make one. The sockets are only needed in isolated mode, but the
+        # helper files are needed always, so fall back to a private directory
+        # under $TMPDIR rather than refusing to start a shared-mode session.
+        [ "$RUNDIR_EXPLICIT" = 1 ] &&
+            die "could not create JCODE_SANDBOX_RUNDIR $RUNDIR"
+        RUNDIR="${TMPDIR:-/tmp}/jcode-sandbox-$(id -u)"
+        [ -L "$RUNDIR" ] && die "$RUNDIR is a symlink; remove it and retry"
+        mkdir -p "$RUNDIR" || die "could not create $RUNDIR"
+        [ -w "$RUNDIR" ] || die "$RUNDIR is not writable by $(id -un); remove it or set JCODE_SANDBOX_RUNDIR"
+    fi
+    # A directory someone else owns is not ours to chmod or to put sockets in.
+    [ -O "$RUNDIR" ] ||
+        die "$RUNDIR is not owned by $(id -un); remove it or set JCODE_SANDBOX_RUNDIR"
     chmod 0700 "$RUNDIR"
 }
 
