@@ -741,10 +741,13 @@ not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
 The cache is bound from `~/.cache/jcode-sandbox`, deliberately outside the
 sandbox-writable state directory: anything under `$STATE` can be replaced by a
 session, and a symlink left at a bind source would make the next launch mount
-whatever it points at. The wrapper additionally refuses symlinks at every bind
-source, so a swapped path stops startup instead of exposing the real `$HOME`.
-The cwd must be under the workspace, so a session cannot be started in a
-directory the sandbox does not mount.
+whatever it points at. Nothing under `$STATE` is used as a bind source at all:
+the launcher script and the empty stand-in for a host without a `config.toml`
+are written to a helper directory next to the run directory, which the sandbox
+never sees, and the launcher is mounted read-only. The wrapper additionally
+refuses symlinks at every bind source, so a swapped path stops startup instead
+of exposing the real `$HOME`. The cwd must be under the workspace, so a session
+cannot be started in a directory the sandbox does not mount.
 
 With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
 ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
@@ -792,7 +795,7 @@ flowchart LR
 |---|---|
 | `127.0.0.1:4000` | the model gateway, always on, so the agent can still think |
 | `127.0.0.1:3128` | `jcode-sandbox-egress`: CONNECT only, port 443 only, host allowlist, and the name is resolved on the host with the answer checked before connecting |
-| `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port |
+| `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port. The name is a name (`A-Za-z0-9_-`, not `llm` or `web`), the port is 1-65535 and neither may repeat nor take 4000 or 3128, because both end up in a socket path and in the launcher script |
 
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
@@ -807,10 +810,19 @@ just closed. That holds for
 CONNECT-only on port 443 and every answer is still checked, whether the target
 was named or written as a literal in either address family. Every decision goes
 to `~/.local/state/jcode-sandbox-logs/net-egress.log` (`JCODE_SANDBOX_LOGDIR`
-moves the directory) with the session, host, address and byte counts. Those logs
+moves the directory): an `allow` line when a tunnel is established (session,
+host, address) and a `close` line when it ends (bytes each way, duration), so
+the decision is on disk before the traffic rather than after it. Fields are
+escaped, so a host cannot forge a second line. Those logs
 sit outside `~/.local/state/jcode-sandbox` on purpose: the state directory is
 writable inside the sandbox, so a log the host appends to must not be something a
 session can replace with a symlink.
+
+The door speaks just enough HTTP to refuse: a request head that runs past 64
+lines or 16 KiB is answered with `431` instead of being forwarded, bytes a
+client pipelines with its `CONNECT` are passed upstream rather than buffered
+away, and a client that half-closes ends that direction only, so a response
+still arrives.
 
 What a session loses, even with `*`: anything that is not HTTPS on port 443
 (plain `http://` mirrors, `git://`, ssh remotes), and any client that ignores
