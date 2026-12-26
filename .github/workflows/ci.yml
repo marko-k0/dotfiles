@@ -50,7 +50,7 @@ jobs:
         # -x: follow the source=/etc/os-release directives in the scripts.
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
-        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_jcode-sandbox
+        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_jcode-sandbox private_dot_local/bin/executable_omni-server
       - name: Sandbox egress policy
         # The proxy is the only way out of the sandbox, so its refusals are
         # tested rather than reviewed: allowlist, port, non-CONNECT and the
@@ -196,6 +196,31 @@ jobs:
               *) echo "ERROR: $f asks for sandbox type '${kind}', not confinement" >&2
                  exit 1 ;;
             esac
+          done
+          # Accounts mode has to survive the shell that started the server, so the
+          # variable lives in an environment.d file as well as in config.fish.
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-omni.json \
+            < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-omni-env.conf
+          for want in 'OMNIGENT_AUTH_ENABLED=1' 'OMNIGENT_HARNESS_IDLE_TIMEOUT_S=0' \
+            'HARNESS_ACP_PROMPT_TIMEOUT_S=900' \
+            'OMNIGENT_WS_ALLOWED_ORIGINS=http://127.0.0.1:6767'; do
+            grep -qx "${want}" /tmp/render-omni-env.conf || {
+              echo "ERROR: the environment file is missing ${want}" >&2; exit 1; }
+          done
+          printf '{"omnigent":false}' > /tmp/ovr-no-omni.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-no-omni.json \
+            < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-no-omni.conf
+          if grep -q 'OMNIGENT_\|HARNESS_ACP' /tmp/render-no-omni.conf; then
+            echo "ERROR: the environment file exports omnigent settings without omnigent" >&2
+            exit 1
+          fi
+          chezmoi execute-template --override-data-file /tmp/ovr-no-omni.json \
+            < .chezmoiignore > /tmp/ignore-no-omni
+          for want in '.config/environment.d/90-omnigent.conf' '.local/bin/omni-server'; do
+            grep -qx "${want}" /tmp/ignore-no-omni || {
+              echo "ERROR: ${want} is not ignored without omnigent" >&2
+              exit 1
+            }
           done
       - name: "jcode profile hook: every file shape stays valid TOML"
         # The hook edits a file jcode owns. A shape it fails to recognise used
@@ -655,6 +680,25 @@ jobs:
           for needle in kubectl direnv pnpm; do
             if grep -q "$needle" /tmp/render-raspbian.fish; then
               echo "ERROR: Raspbian render must not contain ${needle}" >&2
+              exit 1
+            fi
+          done
+
+          # Accounts-mode auth only where omnigent is enabled: without it the
+          # server serves every request as the reserved `local` user, with no
+          # credentials, and that is reachable from a sandbox and the tailnet.
+          printf '{"omnigent":true,"omnigent_host_name":"ci","omnigent_host_id":"0123456789abcdef0123456789abcdef","omnigent_origins":["http://127.0.0.1:6767"]}' \
+            > /tmp/ovr-omni-auth.json
+          chezmoi execute-template --override-data-file /tmp/ovr-omni-auth.json \
+            < private_dot_config/private_fish/config.fish.tmpl > /tmp/render-omni.fish
+          fish -n /tmp/render-omni.fish
+          if ! grep -qx 'set -gx OMNIGENT_AUTH_ENABLED 1' /tmp/render-omni.fish; then
+            echo "ERROR: omnigent render must enable accounts-mode auth" >&2
+            exit 1
+          fi
+          for f in /tmp/render-ubuntu.fish /tmp/render-raspbian.fish; do
+            if grep -q 'OMNIGENT_AUTH_ENABLED' "$f"; then
+              echo "ERROR: $f must not enable auth without omnigent = true" >&2
               exit 1
             fi
           done

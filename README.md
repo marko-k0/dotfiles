@@ -404,9 +404,13 @@ CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
 **Reaching it from the tailnet.** Two commands, both per machine:
 
 ```bash
-omni server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
+omni-server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
 tailscale serve --bg 6767          # once per node; tailscaled keeps it across restarts
 ```
+
+`omni-server` is the thin wrapper described above: same arguments as
+`omni server`, but it sources `~/.config/environment.d/90-omnigent.conf` first,
+so the start does not inherit whatever the calling shell happens to hold.
 
 The repository installs and enables `tailscaled`, but not the node login or the
 serve mapping, so a machine that has just applied this needs both. The serve
@@ -415,16 +419,94 @@ origin has to be in `omnigent_origins`: the proxy alone is not enough, because
 the CORS list and the CSRF/CSWSH guard reject a browser whose `Origin` is not
 listed there.
 
+**Who can reach that port.** `tailscale serve` has no allowlist of its own, so
+once it is up every device on the tailnet can open
+`https://<host>.<tailnet>.ts.net`. Limiting it to particular devices is a
+tailnet policy change, not a flag: in the admin console's Access Controls, add
+a grant for `tcp:443` to the node as destination. The node has to be tagged for
+that to bite, because the default policy grants `autogroup:self` to
+`autogroup:self` and tagged nodes fall outside it; ACLs are allow-lists with no
+deny, so a narrower rule for a port the broad grant already covers changes
+nothing. `tailscale funnel` is the opposite direction: it publishes the port to
+the internet, where these ACLs do not apply at all.
+
 The guard that answers `403 ... requires a trusted Origin header` reads
 `OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
 config-file key for it. `config.fish` exports it from the same
-`omnigent_origins` list, so a server started from a fish shell is covered and a
-plain restart picks up a changed origin list. That restart has to keep the
-`--agent` flags from the section below: they are start-time only, so
-`omni server stop && omni server --background` without them drops the sandboxed
-profiles from the picker. A server started from anything else (nohup, cron, a
-non-interactive ssh) needs the variable passed explicitly, or started from
-fish.
+`omnigent_origins` list, so a server started through `omni-server` or from a fish
+shell is covered and a plain restart picks up a changed origin list. That restart
+has to keep the `--agent` flags from the section below: they are start-time only,
+so `omni-server stop && omni-server --background` without them drops the
+sandboxed profiles from the picker. A bare `omni server` started from anything
+that did not export the variable (a non-interactive ssh, cron, a shell opened
+before the last apply) comes back in single-user mode.
+
+**Authentication.** By default this server is a single-user local host: it boots
+with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
+`local` user and asks for no credentials at all. Two measurements follow from
+that. A sandboxed agent shares the network namespace (the wrapper does not
+unshare it), so the API is reachable from inside the sandbox, and the host-side
+readers it exposes are not covered by the bwrap policy: from inside a
+`jcode-sandbox` box, `GET /v1/hosts` answers `200` and
+`GET /v1/hosts/<id>/filesystem/etc` lists the host's `/etc`. And because
+`tailscale serve` proxies the port, any device on the tailnet gets the same
+access without a browser (verified from another node: `200`, `/etc` listed).
+
+`OMNIGENT_AUTH_ENABLED=1` therefore lives in three places, each covering what the
+others cannot. `~/.config/environment.d/90-omnigent.conf` is the one the systemd
+user manager reads, so units and timers it starts get accounts mode.
+`~/.local/bin/omni-server` sources that same file and execs `omni server`, so a
+start from any shell has it whether or not that shell's startup file exported
+anything, and it refuses to start at all when the file is missing or does not
+enable accounts mode. `omni server stop` and `status` still go through, because
+neither starts anything. And `config.fish` exports the variable for interactive
+use. With one of those in force the server boots in accounts mode, where an
+unauthenticated request gets `401 {"code":"unauthorized"}`, from loopback and
+from the tailnet alike.
+
+That is the shape the failure taught us: a bare `omni server` inherits whatever
+the calling shell happens to hold, and a shell opened before the last apply holds
+nothing, so the server comes back in single-user mode and the tailnet notice
+above returns. `omni-server` removes the shell from the question, which is why
+the start instructions below use it. Two limits stay: the user manager reads
+`environment.d` at start, so a machine whose manager is already running needs
+`systemctl --user daemon-reload` before units it starts see the values, and no
+path here changes the environment of a shell that is already open.
+
+The file carries the other variables those daemons read for the same reason:
+`OMNIGENT_HARNESS_IDLE_TIMEOUT_S`, `HARNESS_ACP_PROMPT_TIMEOUT_S` and
+`OMNIGENT_WS_ALLOWED_ORIGINS`. Variables that only shape an interactive shell
+(`PATH`, `EDITOR`) stay in `config.fish`.
+
+The admin account is created on the first boot that sees
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
+`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME`): export it for that one start, then
+unset it. The password is not managed here and never belongs in this repo. Sign
+in with `omni login <server-url>` for the CLI or through the web UI; later
+requests carry the cookie, so each machine needs that login once, and the host
+daemon needs it too. The admin username defaults to the OS user that booted the
+server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), which is not the
+`admin` that `omni login` offers as its default answer. `POST /auth/login`
+returns a JWT that API clients send as `Authorization: Bearer`, and the signing
+key is generated once and kept in the data directory, so a restart does not log
+you out. The omnigent hook reads that stored token too, so an apply still reports
+which sandboxed profiles the running server has; without a login it says it could
+not check instead of pretending a restart is due.
+
+Two consequences. The auth mode is part of the server's config signature, so a
+start without the export respawns the server in single-user mode and the 401 goes
+away: start it through `omni-server` rather than a bare `omni server`, and keep
+`environment.d` deployed for anything systemd starts. And a sandboxed session
+that must call the API has to be given a credential deliberately, which is the
+point.
+
+`omni login` records the server it just signed in to in `~/.omnigent/config.yaml`,
+which its own YAML writer rewrites without the comments or quoting the template
+puts there. That makes the next apply show a formatting-only diff on a managed
+file: take the overwrite. It also means the host id the app wrote during a
+`omni host reset-id` wins only if `omnigent_host_id` in the data was updated to
+match, otherwise an apply puts the old id back and the host is refused as already
+registered to another account.
 
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
@@ -457,7 +539,7 @@ the only real lever.
 ~/.omnigent/db_check.py --vacuum     # reclaim free pages (needs the server stopped)
 ```
 
-**The process is not managed, and needs no unit.** `omni server --background`
+**The process is not managed, and needs no unit.** `omni-server --background`
 detaches itself (pid in `~/.omnigent/local_server.pid`, log under
 `~/.omnigent/logs/server/`), which is all a local install needs, and the config
 is read fresh per request, so a config change is a restart rather than a
@@ -500,7 +582,7 @@ process, not uploaded: `omni agent add` rejects any grant outside the workspace
 harness's own home, so the only route is a start-time flag:
 
 ```bash
-omni server --background \
+omni-server --background \
   --agent ~/.omnigent/agents/claude-sandbox \
   --agent ~/.omnigent/agents/codex-sandbox \
   --agent ~/.omnigent/agents/pi-sandbox
@@ -511,13 +593,44 @@ answering it asks `/v1/agents` which profiles it actually loaded and warns only
 about the ones missing, so a correctly started server is silent.
 `~/.omnigent/agents` is not auto-loaded, and a
 parent directory is not accepted either, so each bundle needs its own flag. They
-appear next to the built-ins in the picker under those names.
+appear next to the built-ins in the picker under those names. `omni agent list`
+is not a check for them: it asks for `scope=user`, which only covers bundles
+installed with `omni agent add`, so it reports "No agents yet" while the
+start-time bundles are loaded. Use the picker, or `GET /v1/agents` with the
+token the login stored.
 
 | Profile | Writes | Reads |
 |---|---|---|
-| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree |
-| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree |
-| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree |
+| `claude-sandbox` | workspace, `~/.claude` | `~/.claude`, `~/.claude.json`, mise tree, `~/.config/gh` |
+| `codex-sandbox` | workspace, `~/.codex` | `~/.codex`, mise tree, `~/.config/gh` |
+| `pi-sandbox` | workspace, `~/.omnigent/pi-native` | `~/.pi`, mise tree, `~/.config/gh` |
+
+`~/.config/gh` is there because a cleared environment plus no `gh` config is the
+combination that reads as a bug: the CLI is installed but unauthenticated, so any
+PR work inside the sandbox fails. The path is granted read-only and `gh` reads its
+token from `hosts.yml`, so nothing has to pass `GH_TOKEN` through the environment
+(which the sandbox strips on purpose). Rendered with omnigent's own builder, the
+grant becomes `--ro-bind-try /home/ubuntu/.config/gh /home/ubuntu/.config/gh`. The
+token is readable by the session, which is the same trade an unsandboxed shell
+makes; scope the login rather than treating the fence as protection. In a managed
+sandbox (the `IS_SANDBOX=1` host image) none of this applies: there omnigent's own
+credential broker installs a `git credential.helper` that fetches the token per
+operation and writes `hosts.yml` for `gh` from the server's credential endpoint.
+
+The login is a user OAuth token because `gh project` on a project you own cannot be
+reached with a fine-grained PAT, so `repo` is as narrow as this gets while Projects v2
+works; a tighter boundary has to come from a proxy rather than the token. Two things
+break the mount on a different machine: a keyring-backed `gh` login leaves `hosts.yml`
+without the token, and the sandbox has no D-Bus to read it back, so `gh` looks
+unauthenticated until the login is redone with `--insecure-storage`; and the git helper
+must stay host-scoped (`credential.https://github.com.helper`) instead of a global
+`credential.helper`, which would hand the token to whatever host a repo names. This
+grant is a stopgap, not the design. agentgateway already runs here for MCP and can
+inject an `Authorization` header from a file it holds, so the plan is to put it in
+front of git and the GitHub API too. A sandboxed `git` or `gh` would then carry a
+placeholder, and the repo allow-list would be routes in its config rather than a
+scope on the token. That is blocked on its credential wiring, so the read-only mount
+stays until then.
 
 `cwd` is read-only by default, which is why the workspace is listed explicitly,
 and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
