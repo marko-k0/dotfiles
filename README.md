@@ -588,6 +588,7 @@ jcode                             # interactive, sandboxed, from under ~/Dev
 jcode run "..."                   # one-shot, sandboxed
 jcode acp ...                     # ACP adapter, e.g. for omnigent
 jcode-sandbox --status            # what the sandbox can see
+jcode-sandbox --exec CMD ...      # one command in the box, no jcode
 JCODE_HOST=1 jcode ...            # host: dotfiles, systemd, package work
 JCODE_HOST=1 jcode update         # updates only work outside the sandbox
 ```
@@ -702,6 +703,18 @@ own. `git clone` over https, `gh` and registry installs do work through the
 door. `JCODE_SANDBOX_NETWORK=shared` puts the box back in the host namespace for
 the case "is the sandbox or the network in the way"; it is a debugging switch,
 not a mode to live in.
+
+`jcode-sandbox --exec CMD ...` runs one command inside the box instead of jcode,
+which is how the isolation is looked at from outside rather than trusted. The
+two tests are two halves of that: `.github/test/egress_proxy_test.py` covers
+every refusal the proxy makes before it dials, and
+`.github/test/netns_smoke.sh` covers the wiring around it - `--unshare-net`, the
+relays, the sockets that get mounted, a box with no route, an allowlisted host
+carried through the door and a refusal that lands in the audit log. Both run in
+CI; the smoke test skips with exit 0 and a printed reason when the host cannot
+nest a namespace, because a runner without one is not a bug in the sandbox, and
+on a machine that can, the same command is the quickest way to check a change
+to the network policy.
 
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a

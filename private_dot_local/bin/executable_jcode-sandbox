@@ -11,6 +11,7 @@
 #   jcode-sandbox acp ...          # ACP adapter for omnigent
 #   jcode-sandbox run "..."        # one-shot; the agent is in this process
 #   jcode-sandbox --status         # what the sandbox can see
+#   jcode-sandbox --exec CMD ...   # run one command in the box (no jcode)
 #
 # What it can reach:
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
@@ -109,10 +110,16 @@ resolve_tool() {
     fi
 }
 
-JCODE_BIN="$(resolve_tool "${JCODE_SANDBOX_BIN:-}" jcode)"
-[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] ||
-    die "jcode not found (mise installs the pinned version: chezmoi apply)"
-JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+# Resolved but not required: `--exec` runs a plain command in the box, and
+# that has to work where jcode is not installed (the CI smoke test).
+JCODE_BIN="$(resolve_tool "${JCODE_SANDBOX_BIN:-}" jcode || true)"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || JCODE_BIN=""
+JCODE_DIR=""
+JCODE_RO=()
+if [ -n "$JCODE_BIN" ]; then
+    JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+    JCODE_RO=(--ro-bind "$JCODE_DIR" "$JCODE_DIR")
+fi
 [ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
 
 GOST_BIN=""
@@ -351,7 +358,7 @@ sandbox() {
         --tmpfs "$HOME" \
         --bind "$CACHE" "$HOME/.cache" \
         "${OPTIONAL_RO[@]}" \
-        --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
+        "${JCODE_RO[@]}" \
         --bind "$STATE" "$STATE" \
         "${CONFIG_RO[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
@@ -400,7 +407,7 @@ if [ "${1:-}" = "--status" ]; then
     prepare_state
     prepare_rundir
     printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
-        "$JCODE_BIN" "$WORKSPACE" "$STATE" "$NETWORK"
+        "${JCODE_BIN:-not installed}" "$WORKSPACE" "$STATE" "$NETWORK"
     if [ "$NETWORK" = "isolated" ]; then
         printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
         if [ -n "$DOORS" ]; then
@@ -413,6 +420,17 @@ if [ "${1:-}" = "--status" ]; then
     fi
     sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
     exit 0
+fi
+
+# `--exec CMD...` runs CMD in the box instead of jcode. The namespace and the
+# relays are the parts no unit test can reach, so this is how they get asserted
+# from outside (CI's netns smoke test) and how to answer "is it the sandbox or
+# the tool" without starting an agent.
+EXEC_MODE=""
+if [ "${1:-}" = "--exec" ]; then
+    EXEC_MODE=1
+    shift
+    [ "$#" -gt 0 ] || die "--exec needs a command"
 fi
 
 # Refuse a working directory the sandbox cannot mount, instead of letting bwrap
@@ -433,7 +451,19 @@ if [ "$NETWORK" = "isolated" ]; then
     trap net_down EXIT
     net_up
     write_launcher
-    sandbox /bin/sh "$LAUNCHER" "$JCODE_BIN" --no-update "$@"
+    if [ -n "$EXEC_MODE" ]; then
+        sandbox /bin/sh "$LAUNCHER" "$@"
+    else
+        [ -n "$JCODE_BIN" ] ||
+            die "jcode not found (mise installs the pinned version: chezmoi apply)"
+        sandbox /bin/sh "$LAUNCHER" "$JCODE_BIN" --no-update "$@"
+    fi
 else
-    sandbox "$JCODE_BIN" --no-update "$@"
+    if [ -n "$EXEC_MODE" ]; then
+        sandbox "$@"
+    else
+        [ -n "$JCODE_BIN" ] ||
+            die "jcode not found (mise installs the pinned version: chezmoi apply)"
+        sandbox "$JCODE_BIN" --no-update "$@"
+    fi
 fi
