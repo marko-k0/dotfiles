@@ -457,9 +457,12 @@ others cannot. `~/.config/environment.d/90-omnigent.conf` is the one the systemd
 user manager reads, so units and timers it starts get accounts mode.
 `~/.local/bin/omni-server` sources that same file and execs `omni server`, so a
 start from any shell has it whether or not that shell's startup file exported
-anything. And `config.fish` exports it for interactive use. With one of those in
-force the server boots in accounts mode, where an unauthenticated request gets
-`401 {"code":"unauthorized"}`, from loopback and from the tailnet alike.
+anything, and it refuses to start at all when the file is missing or does not
+enable accounts mode. `omni server stop` and `status` still go through, because
+neither starts anything. And `config.fish` exports the variable for interactive
+use. With one of those in force the server boots in accounts mode, where an
+unauthenticated request gets `401 {"code":"unauthorized"}`, from loopback and
+from the tailnet alike.
 
 That is the shape the failure taught us: a bare `omni server` inherits whatever
 the calling shell happens to hold, and a shell opened before the last apply holds

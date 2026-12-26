@@ -12,18 +12,48 @@
 # The values live in one managed file and this wrapper reads them before exec, so
 # the start no longer depends on which shell runs it:
 #
-#   ~/.config/environment.d/90-omnigent.conf   (chezmoi, `omnigent = true`)
+#   $HOME/.config/environment.d/90-omnigent.conf   (chezmoi, `omnigent = true`)
 #
-# `omni server ...` still works and is still what the README describes; this is
-# the form that carries the guarantee. Arguments are passed through.
+# The path is spelled out rather than taken from XDG_CONFIG_HOME: chezmoi deploys
+# into $HOME/.config, and reading a different directory would mean reading a file
+# nobody manages. A missing or non-enabling file is refused instead of skipped,
+# because "the server started anyway, unauthenticated" is the whole failure this
+# wrapper exists to prevent.
+#
+# `omni server ...` still works; this is the form that carries the guarantee.
+# Arguments are passed through.
 set -eu
 
-ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/90-omnigent.conf"
-if [ -r "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090  # the managed environment.d file, not a literal
-    . "$ENV_FILE"
-    set +a
+ENV_FILE="$HOME/.config/environment.d/90-omnigent.conf"
+
+# Neither of these starts a server, and both are what you reach for when the file
+# is the thing that broke, so they run without it.
+case "${1:-}" in
+    stop|status)
+        exec omni server "$@"
+        ;;
+esac
+
+if [ ! -r "$ENV_FILE" ]; then
+    echo "omni-server: $ENV_FILE is missing or unreadable; refusing to start a server without it." >&2
+    echo "  A server started without OMNIGENT_AUTH_ENABLED answers every request as the reserved 'local' user," >&2
+    echo "  from loopback and from the tailnet alike." >&2
+    echo "  Apply the dotfiles with omnigent = true, or run 'omni server' yourself if that is what you want." >&2
+    exit 1
 fi
+
+set -a
+# shellcheck disable=SC1090  # the managed environment.d file, not a literal
+. "$ENV_FILE"
+set +a
+
+lower="$(printf '%s' "${OMNIGENT_AUTH_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
+case "$lower" in
+    1|true|yes|on) ;;
+    *)
+        echo "omni-server: $ENV_FILE does not enable accounts mode (OMNIGENT_AUTH_ENABLED is '${OMNIGENT_AUTH_ENABLED:-}'); refusing to start." >&2
+        exit 1
+        ;;
+esac
 
 exec omni server "$@"
