@@ -1,11 +1,22 @@
 {{ if (and (hasKey . "omnigent") .omnigent) }}# Read by systemd's environment generator, so every login session and every
 # `systemd --user` service inherits it -- not just the shells whose rc file sets
-# it. `config.fish` carries the same variable for sessions started outside
-# systemd.
+# it. `config.fish` carries the same values for sessions started outside systemd.
+#
+# Only variables the server, the host daemon and the harness runners read belong
+# here: those processes can be started from any shell, a timer or a unit. Anything
+# that only shapes an interactive shell (PATH, EDITOR) stays in the shell config.
 #
 # Auth mode is part of the server's config signature: a start without this
 # respawns the server in single-user header mode, where every request becomes the
 # reserved `local` user with no credentials, from loopback and from the tailnet
 # behind `tailscale serve`.
 OMNIGENT_AUTH_ENABLED=1
+
+# Idle timeout off and a long ACP turn deadline, because the host daemon and its
+# runners apply these, not the shell that launched them.
+OMNIGENT_HARNESS_IDLE_TIMEOUT_S=0
+HARNESS_ACP_PROMPT_TIMEOUT_S=900
+{{- if and (hasKey . "omnigent_origins") .omnigent_origins }}
+OMNIGENT_WS_ALLOWED_ORIGINS={{ join "," .omnigent_origins }}
+{{- end }}
 {{ end -}}

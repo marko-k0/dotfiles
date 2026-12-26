@@ -455,7 +455,10 @@ instead, from loopback and from the tailnet alike. The environment file is the o
 that carries the guarantee: systemd's environment generator publishes it to every
 login session and every `systemd --user` service, so a server started from bash, a
 timer or a unit boots in accounts mode too, while the fish export only covers
-shells that load it.
+shells that load it. It carries the other variables those daemons read for the
+same reason: `OMNIGENT_HARNESS_IDLE_TIMEOUT_S`, `HARNESS_ACP_PROMPT_TIMEOUT_S` and
+`OMNIGENT_WS_ALLOWED_ORIGINS`. Variables that only shape an interactive shell
+(`PATH`, `EDITOR`) stay in `config.fish`.
 
 The admin account is created on the first boot that sees
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
