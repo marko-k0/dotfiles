@@ -110,7 +110,7 @@ curl -sS -o /dev/null --max-time 15 "https://$ALLOWED" 2>/dev/null ||
     skip "no internet from this host to $ALLOWED, so the tunnel cannot be proven"
 
 code="$(box curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
-    --retry 20 --retry-connrefused --retry-delay 0 "https://$ALLOWED" 2>/dev/null)"
+    "https://$ALLOWED" 2>/dev/null)"
 [ "$code" = "200" ] || fail "the door did not carry $ALLOWED (status ${code:-none})"
 grep -q "allow	$ALLOWED" "$WORK/logs/net-egress.log" 2>/dev/null ||
     fail "no 'allow $ALLOWED' line in the audit log, so the tunnel did not go through the door"
@@ -119,10 +119,11 @@ note "$ALLOWED -> 200 through the door, and the audit log has the allow line"
 # 4. A host that is not in the allowlist is refused. The proxy answers the
 #    CONNECT itself, so this refuses whether or not the host would have
 #    resolved; the audit line is the assertion, because curl reports the same
-#    empty status for "refused" and "relay not up yet".
+#    empty status for "refused" and "relay not up yet". No retry here: the
+#    launcher waits for its relays before running the command, and this failing
+#    is how that regresses.
 box curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-    --retry 20 --retry-connrefused --retry-delay 0 "https://$BLOCKED" \
-    >"$WORK/blocked-status" 2>/dev/null || true
+    "https://$BLOCKED" >"$WORK/blocked-status" 2>/dev/null || true
 code="$(cat "$WORK/blocked-status" 2>/dev/null)"
 [ "$code" != "200" ] || fail "the door carried $BLOCKED, which is not in the allowlist"
 grep -q "deny	allowlist	$BLOCKED" "$WORK/logs/net-egress.log" 2>/dev/null ||

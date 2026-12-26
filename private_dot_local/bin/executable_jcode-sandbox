@@ -280,6 +280,7 @@ net_up() {
 # Inside the box: one gost per door turns each mounted socket back into the
 # loopback port jcode expects, then hands over. They are children of PID 1 in a
 # pid namespace, so they die with the session whether or not anyone kills them.
+# shellcheck disable=SC2016  # these strings are the launcher's source, not ours
 write_launcher() {
     local i
     umask 077
@@ -292,13 +293,59 @@ write_launcher() {
         printf '#!/bin/sh\n'
         printf '# Written by jcode-sandbox for this session.\n'
         printf 'set -e\n'
+        printf 'pids=""\n'
+        local ports=""
         for i in "${!DOOR_NAMES[@]}"; do
+            ports="$ports ${DOOR_PORTS[$i]}"
             printf '%s -L tcp://127.0.0.1:%s -F unix:///run/jcode-sandbox/%s.sock >"%s" 2>&1 &\n' \
                 "$GOST_BIN" "${DOOR_PORTS[$i]}" "${DOOR_NAMES[$i]}" \
                 "$RUN/net-box-${DOOR_NAMES[$i]}.log"
+            printf 'pids="$pids $!"\n'
         done
+        ports="$ports 3128"
         printf '%s -L tcp://127.0.0.1:3128 -F unix:///run/jcode-sandbox/web.sock >"%s" 2>&1 &\n' \
             "$GOST_BIN" "$RUN/net-box-web.log"
+        printf 'pids="$pids $!"\n'
+        printf 'ports="%s"\n' "$ports"
+        printf 'logs="%s"\n' "$RUN/net-box-*.log"
+        cat <<'SH'
+# The relays bind asynchronously, so a caller that dials at once can beat them
+# and get connection refused. Wait for the listeners before handing over, and
+# look at /proc rather than connecting: a probe connection would reach the
+# egress proxy as a malformed request and land in its audit log.
+listening() {
+    hex=$(printf '%04X' "$1")
+    for f in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$f" ] || continue
+        awk -v port="$hex" 'NR > 1 { split($2, a, ":"); if (a[2] == port && $4 == "0A") found = 1 } END { exit !found }' "$f" && return 0
+    done
+    return 1
+}
+
+tries=0
+missing=""
+while [ "$tries" -lt 200 ]; do
+    missing=""
+    for port in $ports; do
+        listening "$port" || missing="$missing $port"
+    done
+    [ -z "$missing" ] && break
+    # A relay that died (bad socket, no gost) is reported now instead of being
+    # waited for; the caller then fails for a reason that names the cause.
+    for pid in $pids; do
+        kill -0 "$pid" 2>/dev/null || {
+            echo "jcode-sandbox: an in-box relay exited during startup (see $logs)" >&2
+            exit 1
+        }
+    done
+    tries=$((tries + 1))
+    sleep 0.05
+done
+[ -z "$missing" ] || {
+    echo "jcode-sandbox: in-box relays never listened on:$missing (see $logs)" >&2
+    exit 1
+}
+SH
         printf 'exec "$@"\n'
     } >"$LAUNCHER"
     chmod 0700 "$LAUNCHER"
