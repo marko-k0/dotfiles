@@ -1,0 +1,11 @@
+{{ if (and (hasKey . "omnigent") .omnigent) }}# Read by systemd's environment generator, so every login session and every
+# `systemd --user` service inherits it -- not just the shells whose rc file sets
+# it. `config.fish` carries the same variable for sessions started outside
+# systemd.
+#
+# Auth mode is part of the server's config signature: a start without this
+# respawns the server in single-user header mode, where every request becomes the
+# reserved `local` user with no credentials, from loopback and from the tailnet
+# behind `tailscale serve`.
+OMNIGENT_AUTH_ENABLED=1
+{{ end -}}

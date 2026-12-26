@@ -153,6 +153,24 @@ jobs:
                  exit 1 ;;
             esac
           done
+          # Accounts mode has to survive the shell that started the server, so the
+          # variable lives in an environment.d file as well as in config.fish.
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-omni.json \
+            < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-omni-env.conf
+          grep -qx 'OMNIGENT_AUTH_ENABLED=1' /tmp/render-omni-env.conf || {
+            echo "ERROR: the environment file must enable accounts mode" >&2; exit 1; }
+          printf '{"omnigent":false}' > /tmp/ovr-no-omni.json
+          chezmoi execute-template --source . --override-data-file /tmp/ovr-no-omni.json \
+            < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-no-omni.conf
+          if grep -q 'OMNIGENT_AUTH_ENABLED' /tmp/render-no-omni.conf; then
+            echo "ERROR: the environment file enables auth without omnigent" >&2; exit 1
+          fi
+          chezmoi execute-template --override-data-file /tmp/ovr-no-omni.json \
+            < .chezmoiignore > /tmp/ignore-no-omni
+          grep -qx '.config/environment.d/90-omnigent.conf' /tmp/ignore-no-omni || {
+            echo "ERROR: the environment file is not ignored without omnigent" >&2
+            exit 1
+          }
       - name: "jcode profile hook: every file shape stays valid TOML"
         # The hook edits a file jcode owns. A shape it fails to recognise used
         # to get a second copy of the table, which is invalid TOML, so each of

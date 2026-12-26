@@ -448,10 +448,14 @@ readers it exposes are not covered by the bwrap policy: from inside a
 `tailscale serve` proxies the port, any device on the tailnet gets the same
 access without a browser (verified from another node: `200`, `/etc` listed).
 
-`config.fish` therefore exports `OMNIGENT_AUTH_ENABLED=1` wherever
-`omnigent = true`. That boots the server in accounts mode, where an
-unauthenticated request gets `401 {"code":"unauthorized"}` instead, from
-loopback and from the tailnet alike.
+`config.fish` and `~/.config/environment.d/90-omnigent.conf` therefore export
+`OMNIGENT_AUTH_ENABLED=1` wherever `omnigent = true`. That boots the server in
+accounts mode, where an unauthenticated request gets `401 {"code":"unauthorized"}`
+instead, from loopback and from the tailnet alike. The environment file is the one
+that carries the guarantee: systemd's environment generator publishes it to every
+login session and every `systemd --user` service, so a server started from bash, a
+timer or a unit boots in accounts mode too, while the fish export only covers
+shells that load it.
 
 The admin account is created on the first boot that sees
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
@@ -460,7 +464,8 @@ unset it. The password is not managed here and never belongs in this repo. Sign
 in with `omni login <server-url>` for the CLI or through the web UI; later
 requests carry the cookie, so each machine needs that login once, and the host
 daemon needs it too. The admin username defaults to the OS user that booted the
-server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), `POST /auth/login`
+server (`OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME` overrides it), which is not the
+`admin` that `omni login` offers as its default answer. `POST /auth/login`
 returns a JWT that API clients send as `Authorization: Bearer`, and the signing
 key is generated once and kept in the data directory, so a restart does not log
 you out. The omnigent hook reads that stored token too, so an apply still reports
@@ -470,8 +475,16 @@ not check instead of pretending a restart is due.
 Two consequences. The auth mode is part of the server's config signature, so a
 shell that starts the server without the export respawns it in single-user mode
 and the 401 goes away: keep the export wherever the server is started, which is
-what `config.fish` does. And a sandboxed session that must call the API has to
-be given a credential deliberately, which is the point.
+what the environment file and `config.fish` do. And a sandboxed session that must
+call the API has to be given a credential deliberately, which is the point.
+
+`omni login` records the server it just signed in to in `~/.omnigent/config.yaml`,
+which its own YAML writer rewrites without the comments or quoting the template
+puts there. That makes the next apply show a formatting-only diff on a managed
+file: take the overwrite. It also means the host id the app wrote during a
+`omni host reset-id` wins only if `omnigent_host_id` in the data was updated to
+match, otherwise an apply puts the old id back and the host is refused as already
+registered to another account.
 
 Moving it to another machine means a new `omnigent_host_id` and that machine's
 hostname in `omnigent_origins`.
@@ -558,7 +571,11 @@ answering it asks `/v1/agents` which profiles it actually loaded and warns only
 about the ones missing, so a correctly started server is silent.
 `~/.omnigent/agents` is not auto-loaded, and a
 parent directory is not accepted either, so each bundle needs its own flag. They
-appear next to the built-ins in the picker under those names.
+appear next to the built-ins in the picker under those names. `omni agent list`
+is not a check for them: it asks for `scope=user`, which only covers bundles
+installed with `omni agent add`, so it reports "No agents yet" while the
+start-time bundles are loaded. Use the picker, or `GET /v1/agents` with the
+token the login stored.
 
 | Profile | Writes | Reads |
 |---|---|---|
