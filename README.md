@@ -443,14 +443,17 @@ before the last apply) comes back in single-user mode.
 
 **Authentication.** By default this server is a single-user local host: it boots
 with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
-`local` user and asks for no credentials at all. Two measurements follow from
-that. A sandboxed agent shares the network namespace (the wrapper does not
-unshare it), so the API is reachable from inside the sandbox, and the host-side
-readers it exposes are not covered by the bwrap policy: from inside a
-`jcode-sandbox` box, `GET /v1/hosts` answers `200` and
-`GET /v1/hosts/<id>/filesystem/etc` lists the host's `/etc`. And because
-`tailscale serve` proxies the port, any device on the tailnet gets the same
-access without a browser (verified from another node: `200`, `/etc` listed).
+`local` user and asks for no credentials at all. The measurement that settled it
+was taken inside a `jcode-sandbox` box while that sandbox still shared the host
+network namespace: `GET /v1/hosts` answered `200` and
+`GET /v1/hosts/<id>/filesystem/etc` listed the host's `/etc`, and none of that
+is covered by the bwrap policy. The jcode sandbox now has a namespace of its own
+with two doors, so host loopback is no longer among the things it can reach and
+that particular path is closed. It was never the whole exposure: `tailscale
+serve` proxies the port, so any device on the tailnet gets the same access
+without a browser (verified from another node: `200`, `/etc` listed), and a
+harness confined by omnigent rather than by `jcode-sandbox` does not get that
+namespace at all.
 
 `OMNIGENT_AUTH_ENABLED=1` therefore lives in three places, each covering what the
 others cannot. `~/.config/environment.d/90-omnigent.conf` is the one the systemd
