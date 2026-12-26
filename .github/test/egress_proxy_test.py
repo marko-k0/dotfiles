@@ -18,6 +18,11 @@ import tempfile
 import time
 from importlib.machinery import SourceFileLoader
 
+# Importing the proxy writes a __pycache__ next to it, and the file it imports
+# has no .py suffix, so the cache lands in the checkout under a mangled name.
+# The test has no use for bytecode and should not leave files behind.
+sys.dont_write_bytecode = True
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROXY = os.path.join(ROOT, "private_dot_local", "bin", "executable_jcode-sandbox-egress")
 
