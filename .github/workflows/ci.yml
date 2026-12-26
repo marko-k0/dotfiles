@@ -50,7 +50,7 @@ jobs:
         # -x: follow the source=/etc/os-release directives in the scripts.
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
-        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh
+        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_omni-server
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and
@@ -172,10 +172,12 @@ jobs:
           fi
           chezmoi execute-template --override-data-file /tmp/ovr-no-omni.json \
             < .chezmoiignore > /tmp/ignore-no-omni
-          grep -qx '.config/environment.d/90-omnigent.conf' /tmp/ignore-no-omni || {
-            echo "ERROR: the environment file is not ignored without omnigent" >&2
-            exit 1
-          }
+          for want in '.config/environment.d/90-omnigent.conf' '.local/bin/omni-server'; do
+            grep -qx "${want}" /tmp/ignore-no-omni || {
+              echo "ERROR: ${want} is not ignored without omnigent" >&2
+              exit 1
+            }
+          done
       - name: "jcode profile hook: every file shape stays valid TOML"
         # The hook edits a file jcode owns. A shape it fails to recognise used
         # to get a second copy of the table, which is invalid TOML, so each of

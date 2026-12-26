@@ -404,9 +404,13 @@ CSRF/CSWSH guard checks for browser sessions arriving through `tailscale serve`.
 **Reaching it from the tailnet.** Two commands, both per machine:
 
 ```bash
-omni server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
+omni-server --background           # self-daemonizing, pid in ~/.omnigent/local_server.pid
 tailscale serve --bg 6767          # once per node; tailscaled keeps it across restarts
 ```
+
+`omni-server` is the thin wrapper described above: same arguments as
+`omni server`, but it sources `~/.config/environment.d/90-omnigent.conf` first,
+so the start does not inherit whatever the calling shell happens to hold.
 
 The repository installs and enables `tailscaled`, but not the node login or the
 serve mapping, so a machine that has just applied this needs both. The serve
@@ -429,13 +433,13 @@ the internet, where these ACLs do not apply at all.
 The guard that answers `403 ... requires a trusted Origin header` reads
 `OMNIGENT_WS_ALLOWED_ORIGINS` from the **server's environment**; there is no
 config-file key for it. `config.fish` exports it from the same
-`omnigent_origins` list, so a server started from a fish shell is covered and a
-plain restart picks up a changed origin list. That restart has to keep the
-`--agent` flags from the section below: they are start-time only, so
-`omni server stop && omni server --background` without them drops the sandboxed
-profiles from the picker. A server started from anything else (nohup, cron, a
-non-interactive ssh) needs the variable passed explicitly, or started from
-fish.
+`omnigent_origins` list, so a server started through `omni-server` or from a fish
+shell is covered and a plain restart picks up a changed origin list. That restart
+has to keep the `--agent` flags from the section below: they are start-time only,
+so `omni-server stop && omni-server --background` without them drops the
+sandboxed profiles from the picker. A bare `omni server` started from anything
+that did not export the variable (a non-interactive ssh, cron, a shell opened
+before the last apply) comes back in single-user mode.
 
 **Authentication.** By default this server is a single-user local host: it boots
 with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
@@ -448,15 +452,26 @@ readers it exposes are not covered by the bwrap policy: from inside a
 `tailscale serve` proxies the port, any device on the tailnet gets the same
 access without a browser (verified from another node: `200`, `/etc` listed).
 
-`config.fish` and `~/.config/environment.d/90-omnigent.conf` therefore export
-`OMNIGENT_AUTH_ENABLED=1` wherever `omnigent = true`. That boots the server in
-accounts mode, where an unauthenticated request gets `401 {"code":"unauthorized"}`
-instead, from loopback and from the tailnet alike. The environment file is the one
-that carries the guarantee: systemd's environment generator publishes it to every
-login session and every `systemd --user` service, so a server started from bash, a
-timer or a unit boots in accounts mode too, while the fish export only covers
-shells that load it. It carries the other variables those daemons read for the
-same reason: `OMNIGENT_HARNESS_IDLE_TIMEOUT_S`, `HARNESS_ACP_PROMPT_TIMEOUT_S` and
+`OMNIGENT_AUTH_ENABLED=1` therefore lives in three places, each covering what the
+others cannot. `~/.config/environment.d/90-omnigent.conf` is the one the systemd
+user manager reads, so units and timers it starts get accounts mode.
+`~/.local/bin/omni-server` sources that same file and execs `omni server`, so a
+start from any shell has it whether or not that shell's startup file exported
+anything. And `config.fish` exports it for interactive use. With one of those in
+force the server boots in accounts mode, where an unauthenticated request gets
+`401 {"code":"unauthorized"}`, from loopback and from the tailnet alike.
+
+That is the shape the failure taught us: a bare `omni server` inherits whatever
+the calling shell happens to hold, and a shell opened before the last apply holds
+nothing, so the server comes back in single-user mode and the tailnet notice
+above returns. `omni-server` removes the shell from the question, which is why
+the start instructions below use it. Two limits stay: the user manager reads
+`environment.d` at start, so a machine whose manager is already running needs
+`systemctl --user daemon-reload` before units it starts see the values, and no
+path here changes the environment of a shell that is already open.
+
+The file carries the other variables those daemons read for the same reason:
+`OMNIGENT_HARNESS_IDLE_TIMEOUT_S`, `HARNESS_ACP_PROMPT_TIMEOUT_S` and
 `OMNIGENT_WS_ALLOWED_ORIGINS`. Variables that only shape an interactive shell
 (`PATH`, `EDITOR`) stay in `config.fish`.
 
@@ -476,10 +491,11 @@ which sandboxed profiles the running server has; without a login it says it coul
 not check instead of pretending a restart is due.
 
 Two consequences. The auth mode is part of the server's config signature, so a
-shell that starts the server without the export respawns it in single-user mode
-and the 401 goes away: keep the export wherever the server is started, which is
-what the environment file and `config.fish` do. And a sandboxed session that must
-call the API has to be given a credential deliberately, which is the point.
+start without the export respawns the server in single-user mode and the 401 goes
+away: start it through `omni-server` rather than a bare `omni server`, and keep
+`environment.d` deployed for anything systemd starts. And a sandboxed session
+that must call the API has to be given a credential deliberately, which is the
+point.
 
 `omni login` records the server it just signed in to in `~/.omnigent/config.yaml`,
 which its own YAML writer rewrites without the comments or quoting the template
@@ -520,7 +536,7 @@ the only real lever.
 ~/.omnigent/db_check.py --vacuum     # reclaim free pages (needs the server stopped)
 ```
 
-**The process is not managed, and needs no unit.** `omni server --background`
+**The process is not managed, and needs no unit.** `omni-server --background`
 detaches itself (pid in `~/.omnigent/local_server.pid`, log under
 `~/.omnigent/logs/server/`), which is all a local install needs, and the config
 is read fresh per request, so a config change is a restart rather than a
@@ -563,7 +579,7 @@ process, not uploaded: `omni agent add` rejects any grant outside the workspace
 harness's own home, so the only route is a start-time flag:
 
 ```bash
-omni server --background \
+omni-server --background \
   --agent ~/.omnigent/agents/claude-sandbox \
   --agent ~/.omnigent/agents/codex-sandbox \
   --agent ~/.omnigent/agents/pi-sandbox

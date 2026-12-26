@@ -1,0 +1,29 @@
+#!/bin/sh
+# Start the omnigent server with the environment its daemons need, whatever shell
+# asks for it.
+#
+# Auth mode is part of the server's config signature, so a start that lacks
+# OMNIGENT_AUTH_ENABLED respawns the server in single-user header mode: every
+# request becomes the reserved `local` user, from loopback and from the tailnet
+# behind `tailscale serve`. That is not theoretical. It happened when the server
+# was started from a shell whose startup file did not export the variable, and a
+# fresh apply does not help a shell that was already open.
+#
+# The values live in one managed file and this wrapper reads them before exec, so
+# the start no longer depends on which shell runs it:
+#
+#   ~/.config/environment.d/90-omnigent.conf   (chezmoi, `omnigent = true`)
+#
+# `omni server ...` still works and is still what the README describes; this is
+# the form that carries the guarantee. Arguments are passed through.
+set -eu
+
+ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d/90-omnigent.conf"
+if [ -r "$ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090  # the managed environment.d file, not a literal
+    . "$ENV_FILE"
+    set +a
+fi
+
+exec omni server "$@"
