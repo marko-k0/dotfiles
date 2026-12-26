@@ -48,9 +48,45 @@ if [ -n "$installed" ] && [ "$installed" = "$desired" ]; then
 fi
 
 log "Installing/updating plugins"
-fish -c '
-    if not functions -q fisher
-        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source
+
+# Bootstrap Fisher when the function is missing. Never pipe an unvalidated
+# response into `source`: GitHub's raw CDN intermittently serves an XML error
+# page, and fish then dies with "Expected a string, but found a redirection".
+# Download to a temp file with retries, verify it really is Fisher, then source.
+FISHER_URL="https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish"
+fisher_bootstrap=""
+if ! fish -c 'functions -q fisher' >/dev/null 2>&1; then
+    fisher_bootstrap="$(mktemp)"
+    trap 'rm -f "$fisher_bootstrap"' EXIT
+    fetched=0
+    attempt=1
+    while [ "$attempt" -le 5 ]; do
+        if curl -fsSL --retry 2 --retry-delay 1 --max-time 30 \
+                -o "$fisher_bootstrap" "$FISHER_URL" \
+            && grep -q 'function fisher' "$fisher_bootstrap"; then
+            fetched=1
+            break
+        fi
+        log "Fisher download from $FISHER_URL did not validate (attempt $attempt/5), retrying"
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+    if [ "$fetched" -ne 1 ]; then
+        log "ERROR: could not download Fisher from $FISHER_URL - response never contained 'function fisher'"
+        exit 1
+    fi
+fi
+
+# The single-quoted body is fish script: $FISHER_BOOTSTRAP must reach fish
+# unexpanded by bash.
+# shellcheck disable=SC2016
+FISHER_BOOTSTRAP="$fisher_bootstrap" fish -c '
+    if set -q FISHER_BOOTSTRAP; and test -n "$FISHER_BOOTSTRAP"
+        source "$FISHER_BOOTSTRAP"
+        if not functions -q fisher
+            echo "==> [fish] ERROR: Fisher bootstrap does not define the fisher function" >&2
+            exit 1
+        end
         fisher install jorgebucaran/fisher
     end
     fisher update
