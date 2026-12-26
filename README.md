@@ -755,7 +755,12 @@ workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle wit
 `os_env.sandbox` is the supported path there. Do not configure both.
 
 What this does not do: it shares the host kernel, so it is not a boundary against
-a kernel exploit. The network is a namespace of its own, covered next.
+a kernel exploit. It also dies on a Ctrl-C: the terminal delivers `SIGINT` to
+the whole foreground group, and `bwrap` itself terminates on it, so an
+interrupted box is gone rather than returned to the prompt (measured: a payload
+that ignores `SIGINT` still loses its box, with no wrapper traps involved). The
+wrapper deliberately does not trap `INT` in a terminal, because that would only
+add its own teardown on top. The network is a namespace of its own, covered next.
 
 ### The network inside the sandbox
 

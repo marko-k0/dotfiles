@@ -195,6 +195,15 @@ def check_live(work):
         check("an over-long head is refused with 431",
               body.startswith("HTTP/1.1 431"), body.splitlines()[0] if body else "")
 
+        # The line limit is not the size limit: 40 short headers are under it and
+        # still add up to more than the byte budget.
+        fat = b"CONNECT example.com:443 HTTP/1.1\r\n"
+        fat += b"".join(b"X-Pad%d: %s\r\n" % (n, b"y" * 480) for n in range(40))
+        fat += b"\r\n"
+        body = request(sock, fat)
+        check("a head over the byte budget is refused with 431",
+              body.startswith("HTTP/1.1 431"), body.splitlines()[0] if body else "")
+
         # The audit log is the record of what happened; a request line that
         # carries tabs must not be able to add a row that did not.
         request(sock, b"PRI\tdeny\tallowlist\tvictim\r\nHost: x\r\n\r\n")

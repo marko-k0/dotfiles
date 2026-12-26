@@ -515,13 +515,23 @@ prepare_rundir() {
 # `--status` and `--exec` share the runner below, which needs these defined
 # before the status branch runs.
 BOX_PID=""
-# bwrap runs in the background so a signal is handled while it runs: bash runs a
-# trap only between commands, so with bwrap in the foreground a SIGTERM waited
-# until the box exited by itself, relays and session directory and all.
+# bwrap runs in the background when the session is not interactive, so a signal
+# is handled while it runs: bash runs a trap only between commands, so with
+# bwrap in the foreground a SIGTERM waited until the box exited by itself,
+# relays and session directory and all.
+#
+# A terminal keeps the foreground form. Ctrl-C is delivered to the whole
+# foreground process group, so jcode sees the interrupt it is written to handle;
+# trapping INT there would instead tear the session down and turn one cancelled
+# tool call into a lost session.
 run_box() {
     local pid rc=0
+    if [ -t 0 ]; then
+        sandbox "$@"
+        return 0
+    fi
     # `<&0` on purpose: bash redirects an asynchronous command's stdin from
-    # /dev/null, and an interactive session needs the real one.
+    # /dev/null, and a piped session still needs the real one.
     sandbox "$@" 0<&0 &
     pid=$!
     BOX_PID=$pid
@@ -538,16 +548,23 @@ on_signal() {
     exit "$1"
 }
 
+# Registered before anything is created: a signal during setup used to leave the
+# helper directory behind.
+trap net_down EXIT
+trap 'on_signal 143' TERM
+# INT is trapped only without a terminal. In a terminal the interrupt belongs to
+# the process group, and the shell already ignores it while it waits for a
+# foreground child, so a trap here would turn one cancelled tool call into a
+# pending exit 130 for the whole session.
+if [ ! -t 0 ]; then
+    trap 'on_signal 130' INT
+fi
+
 if [ "${1:-}" = "--status" ]; then
     prepare_rundir
     prepare_state
     printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
         "${JCODE_BIN:-not installed}" "$WORKSPACE" "$STATE" "$NETWORK"
-    # Registered whatever the mode: the helper directory is created either way,
-    # and a killed run must not leave it behind.
-    trap net_down EXIT
-    trap 'on_signal 130' INT
-    trap 'on_signal 143' TERM
     if [ "$NETWORK" = "isolated" ]; then
         printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
         if [ -n "$DOORS" ]; then
@@ -559,8 +576,10 @@ if [ "${1:-}" = "--status" ]; then
     fi
     # From the workspace, not from wherever this was called: --status has to
     # answer the same question from any directory, and the sandbox mounts only
-    # the cwd it is given.
-    ( cd "$WORKSPACE" && run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"' )
+    # the cwd it is given. The cd is not in a subshell, so BOX_PID stays visible
+    # to the signal trap.
+    cd "$WORKSPACE" || die "could not enter $WORKSPACE"
+    run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
     exit 0
 fi
 
@@ -584,11 +603,6 @@ esac
 
 prepare_rundir
 prepare_state
-# One trap for both modes, and signals too: a launch killed mid-startup used to
-# leave the relays and the session directory behind.
-trap net_down EXIT
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
 if [ "$NETWORK" = "isolated" ]; then
     if [ ! -r "$ALLOWLIST" ]; then
         warn "no allowlist at $ALLOWLIST: the egress door refuses every host"

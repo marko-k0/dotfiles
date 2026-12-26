@@ -129,6 +129,7 @@ def read_head(sock):
     buf = b""
     first = None
     headers = 0
+    head_bytes = 0
     while True:
         idx = buf.find(b"\n")
         if idx < 0:
@@ -140,6 +141,11 @@ def read_head(sock):
             buf += chunk
             continue
         line, buf = buf[:idx + 1], buf[idx + 1:]
+        # Counted per line, so the budget covers the whole block: many small
+        # headers can add up to more than a single line ever would.
+        head_bytes += len(line)
+        if head_bytes > MAX_HEADER_BYTES:
+            raise HeadTooLarge
         if first is None:
             first = line.strip().decode("latin-1")
             if not first:
@@ -263,14 +269,15 @@ class Handler(socketserver.BaseRequestHandler):
         log_line(srv.log_path, [srv.session, "allow", host, chosen])
         sent = [0]
         received = [0]
-        # Bytes the client sent before it saw the 200: they belong upstream, and
-        # dropping them truncates the handshake they are part of.
-        if leftover:
-            upstream.sendall(leftover)
-            sent[0] += len(leftover)
 
-        def pump(src, dst, counter):
+        def pump(src, dst, counter, initial=b""):
             try:
+                # Bytes the client sent before it saw the 200 belong upstream,
+                # and are sent from inside the pump so a failure here ends the
+                # tunnel the same way any other write failure does.
+                if initial:
+                    dst.sendall(initial)
+                    counter[0] += len(initial)
                 while True:
                     chunk = src.recv(65536)
                     if not chunk:
@@ -291,11 +298,13 @@ class Handler(socketserver.BaseRequestHandler):
         back = threading.Thread(target=pump, args=(upstream, client, received),
                                 daemon=True)
         back.start()
-        pump(client, upstream, sent)
+        pump(client, upstream, sent, leftover)
         # The client is done sending; give the response the rest of the budget
         # rather than a second. An abandoned tunnel is released by the deadline.
         back.join(PUMP_GRACE)
-        client.close()
+        # The client socket belongs to socketserver, which closes it after this
+        # returns; closing the upstream here also releases a back pump still
+        # waiting in recv.
         upstream.close()
         log_line(srv.log_path, [srv.session, "close", host,
                                 sent[0], received[0],
