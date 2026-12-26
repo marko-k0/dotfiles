@@ -1,0 +1,31 @@
+# Hosts the jcode-sandbox egress door may reach.
+#
+# The sandbox has no network of its own: the internet reaches it as one
+# CONNECT-only proxy, and this list is what that proxy allows. Matching is
+# exact, so `bing.com` does not cover `www.bing.com`; write `.example.com` or
+# `*.example.com` when a site's subdomains should be allowed too. Everything
+# else is refused, port 443 only, and a name that resolves to a private,
+# loopback, link-local or CGNAT address is refused as well.
+#
+# An empty list (or a missing file) refuses everything, which is the failure
+# mode: a door nobody asked for does not open by accident.
+#
+# A bare `*` on its own line means any public host or address, IPv4 or IPv6,
+# which is "the public internet" rather than "everything": CONNECT-only, port
+# 443 and the address check still apply, so loopback, RFC1918, link-local,
+# CGNAT, ULA and IPv4-mapped spellings of those stay unreachable.
+#
+# The default here is `*`: a session that has to be edited before it can reach
+# a site it did not anticipate spends more time on the policy than on the work.
+# The guard that matters is unaffected by it, because the sandbox still cannot
+# reach back into the host. Narrowing is a one-line edit when a task deserves a
+# smaller blast radius, and the list below is what that looks like.
+*
+
+# The narrower shape, for reference: exact hosts, or `.example.com` when a
+# site's subdomains should be allowed too.
+# bing.com
+# www.bing.com
+# api.exa.ai
+# mcp.exa.ai
+# .github.com

@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Egress door for jcode-sandbox: a CONNECT-only proxy on a unix socket.
+
+The sandbox has no network of its own, so the internet reaches it as one
+relayed port (see jcode-sandbox). This process is the policy for that port:
+
+  - CONNECT only, port 443 only, so nothing but TLS to a named host gets out
+  - the host must appear in the allowlist, matched exactly, or as a subdomain
+    when the entry is written `.example.com` or `*.example.com`. A bare `*`
+    means any host at all, which is "the public internet" and not "everything":
+    the address check below still applies, and so do the port and CONNECT rules
+  - the name is resolved HERE and the address is checked before connecting:
+    loopback, RFC1918, link-local, CGNAT, ULA, multicast and reserved
+    addresses are refused. Without this an allowlisted name that resolves to
+    127.0.0.1 would reopen the services the sandbox namespace just closed.
+  - every decision is written to the log with the session, host, address and
+    byte counts, so a door that was used can be read back afterwards
+
+An empty or missing allowlist denies everything: this fails closed.
+"""
+import argparse
+import ipaddress
+import os
+import socket
+import socketserver
+import sys
+import threading
+import time
+
+MAX_HEADER_LINES = 64
+CONNECT_TIMEOUT = 10
+
+
+def log_line(path, fields):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    text = "\t".join([stamp] + [str(f) for f in fields])
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError:
+        pass
+
+
+def load_allowlist(path):
+    """Exact hosts, `.example.com` / `*.example.com` suffixes, and `*` for all."""
+    exact, suffix, allow_all = set(), set(), False
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.split("#", 1)[0].strip().lower()
+                if not line:
+                    continue
+                if line == "*":
+                    allow_all = True
+                elif line.startswith("*."):
+                    suffix.add(line[1:])
+                elif line.startswith("."):
+                    suffix.add(line)
+                else:
+                    exact.add(line)
+    except OSError:
+        return set(), set(), False
+    return exact, suffix, allow_all
+
+
+def host_allowed(host, exact, suffix, allow_all):
+    if allow_all:
+        return True
+    host = host.lower().rstrip(".")
+    if host in exact:
+        return True
+    return any(host.endswith(suf) for suf in suffix)
+
+
+def address_allowed(ip):
+    # An address may be written as IPv4-mapped IPv6 (::ffff:100.64.0.1). The
+    # IPv6 properties do not classify those as IPv4 does, so unwrap first: this
+    # is a string that arrives from a name's AAAA record, not something a caller
+    # has to get right.
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if ip.is_loopback or ip.is_private or ip.is_link_local:
+        return False
+    if ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    # 100.64.0.0/10 is CGNAT, which ipaddress does not count as private.
+    cgnat = ipaddress.ip_network("100.64.0.0/10")
+    if ip.version == 4 and ip in cgnat:
+        return False
+    return True
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        srv = self.server
+        client = self.request
+        client.settimeout(CONNECT_TIMEOUT)
+        reader = client.makefile("rb")
+        try:
+            line = reader.readline(8192).decode("latin-1").strip()
+        except OSError:
+            return
+        for _ in range(MAX_HEADER_LINES):
+            try:
+                header = reader.readline(8192)
+            except OSError:
+                return
+            if header in (b"\r\n", b"\n", b""):
+                break
+
+        parts = line.split()
+        if len(parts) < 2 or parts[0].upper() != "CONNECT":
+            client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n"
+                           b"Allow: CONNECT\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "non-connect", "-", line[:80]])
+            return
+
+        target = parts[1]
+        host, _, port_text = target.rpartition(":")
+        host = host.strip("[]")
+        if not host or not port_text.isdigit():
+            client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "malformed", target[:80]])
+            return
+        port = int(port_text)
+
+        if port != 443:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
+                           b"X-Denied: port\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "port", target])
+            return
+
+        if not host_allowed(host, srv.exact, srv.suffix, srv.allow_all):
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
+                           b"X-Denied: not-allowlisted\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "allowlist", host])
+            return
+
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "resolve", host])
+            return
+
+        # Every address the name resolves to has to be public. A name that
+        # yields one private address is a rebinding attempt or a mistake, and
+        # either way the tunnel is refused rather than picking a safer answer.
+        chosen = None
+        for family, socktype, proto, _, sockaddr in infos:
+            try:
+                ip = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+            except ValueError:
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                log_line(srv.log_path, [srv.session, "deny", "bad-address", host])
+                return
+            if not address_allowed(ip):
+                client.sendall(b"HTTP/1.1 403 Forbidden\r\n"
+                               b"X-Denied: private-address\r\n\r\n")
+                log_line(srv.log_path, [srv.session, "deny", "address", host, ip])
+                return
+            if chosen is None:
+                chosen = (family, socktype, proto, sockaddr, ip)
+
+        if chosen is None:
+            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "no-address", host])
+            return
+
+        family, socktype, proto, sockaddr, ip = chosen
+        upstream = socket.socket(family, socktype, proto)
+        upstream.settimeout(CONNECT_TIMEOUT)
+        started = time.time()
+        try:
+            upstream.connect(sockaddr)
+        except OSError:
+            upstream.close()
+            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            log_line(srv.log_path, [srv.session, "deny", "connect", host, ip])
+            return
+
+        client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        sent = [0]
+        received = [0]
+
+        def pump(src, dst, counter):
+            try:
+                while True:
+                    chunk = src.recv(65536)
+                    if not chunk:
+                        break
+                    dst.sendall(chunk)
+                    counter[0] += len(chunk)
+            except OSError:
+                pass
+            finally:
+                for sock in (src, dst):
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        back = threading.Thread(target=pump, args=(upstream, client, received),
+                                daemon=True)
+        back.start()
+        pump(client, upstream, sent)
+        back.join(timeout=1)
+        upstream.close()
+        log_line(srv.log_path, [srv.session, "allow", host, ip,
+                                sent[0], received[0],
+                                int((time.time() - started) * 1000)])
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+    def get_request(self):
+        request, _ = super().get_request()
+        return request, ("unix",)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--allowlist", required=True)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--session", default="-")
+    args = parser.parse_args()
+
+    exact, suffix, allow_all = load_allowlist(args.allowlist)
+    if os.path.exists(args.socket):
+        os.unlink(args.socket)
+    srv = Server(args.socket, Handler)
+    os.chmod(args.socket, 0o600)
+    srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
+    srv.log_path, srv.session = args.log, args.session
+    print(f"egress proxy on {args.socket}: "
+          f"{'any host' if allow_all else f'{len(exact)} exact hosts, {len(suffix)} suffix entries'}",
+          file=sys.stderr, flush=True)
+    log_line(args.log, [args.session, "start", f"exact={len(exact)}",
+                        f"suffix={len(suffix)}", f"any={allow_all}"])
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

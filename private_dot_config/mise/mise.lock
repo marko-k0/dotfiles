@@ -852,6 +852,39 @@ url = "https://get.helm.sh/helm-v4.3.2-darwin-amd64.tar.gz"
 checksum = "sha256:03af0db72f7ba1108065365a21e2a9e581a6fdf9fd8191156373e17aab75e4dc"
 url = "https://get.helm.sh/helm-v4.3.2-windows-amd64.tar.gz"
 
+[[tools."http:gost"]]
+version = "3.3.3"
+backend = "http:gost"
+specifiers = ["3.3.3"]
+
+[tools."http:gost"."platforms.linux-arm64"]
+checksum = "sha256:4c704c92df6eeea8a3b08d0de4fd3c44343095a20136b3b6cf334f98d2f174ab"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_arm64.tar.gz"
+
+[tools."http:gost"."platforms.linux-arm64-musl"]
+checksum = "sha256:4c704c92df6eeea8a3b08d0de4fd3c44343095a20136b3b6cf334f98d2f174ab"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_arm64.tar.gz"
+
+[tools."http:gost"."platforms.linux-x64"]
+checksum = "sha256:f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_amd64.tar.gz"
+
+[tools."http:gost"."platforms.linux-x64-musl"]
+checksum = "sha256:f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_amd64.tar.gz"
+
+[tools."http:gost"."platforms.macos-arm64"]
+checksum = "sha256:4c704c92df6eeea8a3b08d0de4fd3c44343095a20136b3b6cf334f98d2f174ab"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_arm64.tar.gz"
+
+[tools."http:gost"."platforms.macos-x64"]
+checksum = "sha256:f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_amd64.tar.gz"
+
+[tools."http:gost"."platforms.windows-x64"]
+checksum = "sha256:f4c1255dc892a7014c0ad6e5f1c3573108f7bea4403f04f21873406ab58aa666"
+url = "https://github.com/go-gost/gost/releases/download/v3.3.3/gost_3.3.3_linux_amd64.tar.gz"
+
 [[tools."http:jcode"]]
 version = "1.10.0"
 backend = "http:jcode"
