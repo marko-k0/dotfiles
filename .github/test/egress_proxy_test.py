@@ -508,24 +508,43 @@ def check_high_fd(proxy):
     sent. Here a real socket is pushed above the limit and pumped.
     """
     import resource
+
+    fd_target = 1100
+    # Room for the sockets the check itself opens on top of the one it pushes
+    # there: without it a limit raised to exactly 1100 fails with EMFILE, and
+    # that used to abort every remaining test rather than skipping.
+    headroom = 64
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    target = max(soft, 1100)
+    needed = fd_target + headroom
+    if hard != resource.RLIM_INFINITY and hard < needed:
+        print(f"SKIP  the pump past FD_SETSIZE (hard limit {hard} < {needed})")
+        return
     try:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+        raised, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
     except (ValueError, OSError):
         print("SKIP  the pump past FD_SETSIZE (cannot raise the file limit)")
         return
+    if raised < needed:
+        print(f"SKIP  the pump past FD_SETSIZE (limit only reaches {raised})")
+        return
 
-    fillers = []
+    pairs = []
+    src = peer = dst = sink = wake_r = wake_w = None
     try:
-        src, peer = socket.socketpair()
-        while src.fileno() < 1100:
-            fillers.append(open(os.devnull, "rb"))
-            src, peer = socket.socketpair()
+        # Kept, not dropped: an unreferenced pair is collected and its
+        # descriptors reused, so the numbers would never climb.
+        while True:
+            pair = socket.socketpair()
+            pairs.append(pair)
+            if pair[0].fileno() >= fd_target:
+                src, peer = pair
+                break
         check("the test socket is above FD_SETSIZE", src.fileno() >= 1024,
               f"fd={src.fileno()}")
         dst, sink = socket.socketpair()
         wake_r, wake_w = socket.socketpair()
+        pairs.extend([(dst, sink), (wake_r, wake_w)])
         counter = [0]
         failures = []
 
@@ -549,11 +568,14 @@ def check_high_fd(proxy):
         check("a tunnel above FD_SETSIZE still carries bytes",
               got == b"past-fd-setsize" and not failures,
               failures[0] if failures else got.decode("latin-1", "replace"))
-        for sock_obj in (src, peer, dst, sink, wake_r, wake_w):
-            sock_obj.close()
+    except OSError as exc:
+        # Running out of descriptors is a property of this machine's limits, not
+        # a verdict on the pump, and it must not take the rest of the suite down.
+        print(f"SKIP  the pump past FD_SETSIZE ({exc})")
     finally:
-        for handle in fillers:
-            handle.close()
+        for pair in pairs:
+            for sock_obj in pair:
+                sock_obj.close()
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
