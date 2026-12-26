@@ -27,6 +27,12 @@
 #     cannot be combined with `forward_ports`
 #   - toolchains stay on, so package registries are allowed and dependency
 #     caches live in the jail's own store instead of $HOME
+#   - `github = true` is ai-jail's own integration: it mounts `~/.config/gh`
+#     read-only and re-exports the active token as `GH_TOKEN`, so `gh` and `git`
+#     over https authenticate as the host user (measured: `gh api user` returns
+#     the login inside the jail). It is labelled OPEN for a reason: the token is
+#     readable by anything in the box, so scope it (a fine-grained PAT or a
+#     `gh auth login --scopes` token) rather than treating it as a boundary.
 #
 # Try it without touching the wrapper:
 #   ai-jail --dry-run jcode            # the plan
@@ -51,4 +57,5 @@
 [commands.{{ . }}]
 forward_ports = [4000]
 allow_hosts = {{ $hosts | toJson }}
+github = true
 {{ end -}}

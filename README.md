@@ -662,7 +662,15 @@ machine gets the same fence whether it is a preset or not:
 [commands.jcode]        # and claude, codex, opencode, gemini, pi, kimi, grok,
 forward_ports = [4000]  # crush, hermes, bash: the same block, one per name
 allow_hosts = ["bing.com", "github.com", "reddit.com", ...]
+github = true           # gh and git over https authenticate as the host user
 ```
+
+`github = true` is ai-jail's own integration and it is honest about the trade: it
+mounts `~/.config/gh` read-only and re-exports the active token as `GH_TOKEN`,
+which is why its help labels it OPEN. Measured inside the jail: `gh auth status`
+reports the host account, `gh api user` returns the login. The token is readable
+by anything in the box, so the mitigation is a scoped login (a fine-grained PAT,
+or `gh auth login --scopes`), not a stronger fence.
 
 A block key does not have to be one of ai-jail's presets, which is what makes
 `hermes` possible at all (measured with a script of its own name). Widening or

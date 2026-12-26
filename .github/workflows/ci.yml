@@ -127,6 +127,7 @@ jobs:
               assert block["forward_ports"] == [4000], (name, block)
               assert "bing.com" in block["allow_hosts"], (name, block)
               assert block.get("network") is not True, (name, block)
+              assert block.get("github") is True, (name, block)
           print(f"ai-jail policy: {len(expected)} command blocks ok")
           PY
       - name: shellcheck rendered hook templates
