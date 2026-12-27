@@ -1,0 +1,37 @@
+# ai-jail policy for the sandboxed harnesses, managed by chezmoi.
+#
+# The box comes from ai-jail: its own network namespace with no route, Landlock,
+# seccomp, rlimits, a tmpfs $HOME, and one CONNECT proxy it sets up itself. The
+# reason to prefer it over ~/.local/bin/jcode-sandbox is that it already does all
+# of that, per harness, with presets, in one pinned binary.
+#
+# What it does not decide is where egress goes. `network = false` suppresses its
+# built-in allowlist (the registries and github), which leaves the namespace and
+# no route; the only way out is then a forwarded port, and that port is the
+# egress proxy: one door, one allowlist, one audit log, `*` allowed if that is
+# what ~/.config/jcode-sandbox/allowlist says. See the README section on sandbox
+# options and PR #53 for the proxy itself.
+#
+# Not wired yet, on purpose in this draft:
+#   - the wrapper still starts its own bwrap; delegating to ai-jail is the point
+#     of that change and is not finished
+#   - the proxy listens on a unix socket; it needs a loopback TCP listener so
+#     a forwarded port can reach it
+#
+# The posture below is measured on ai-jail 3.10.2: with the built-in allowlist
+# off and one forwarded port, the jail has no route (0 lines), a relayed
+# 127.0.0.1:6767 answers 200, and a direct https request fails to resolve. That
+# is the same shape as the bwrap wrapper in #53, which is why this is a
+# replacement rather than an addition.
+[commands.jcode]
+# jcode runs tools in its daemon, so the daemon has to be inside the box. The
+# preset's default is to hand the jail the host's ~/.jcode read-write, which
+# would also hand it the daemon socket, the history and the account pool.
+agent_state = false
+# Host loopback services, by port: the model gateway, and the egress proxy. A
+# private namespace reaches them only through these relays.
+forward_ports = [4000, 3129]
+# Registry egress is what the agent's own installs would need; the proxy door
+# already answers for the hosts on the allowlist, so the built-in list is off.
+network = false
+no_toolchains = true

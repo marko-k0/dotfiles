@@ -98,6 +98,11 @@ mise:
       checksum_url: 'https://github.com/1jehuang/jcode/releases/download/v{{ version }}/SHA256SUMS'
       rename_exe: jcode
       filter_bins: [jcode]
+    "http:ai-jail":  # sandbox wrapper: bwrap + Landlock + seccomp, per-harness presets
+      version: "3.10.2"
+      url: 'https://github.com/akitaonrails/ai-jail/releases/download/v{{ version }}/ai-jail-linux-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz'
+      checksum_url: 'https://github.com/akitaonrails/ai-jail/releases/download/v{{ version }}/ai-jail-linux-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz.sha256'
+      filter_bins: [ai-jail]
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
     # same bytes and digests as the default vfox backend either way; aqua is
     # simply the backend the rest of this toolchain uses, and the only one the

@@ -852,6 +852,39 @@ url = "https://get.helm.sh/helm-v4.3.2-darwin-amd64.tar.gz"
 checksum = "sha256:03af0db72f7ba1108065365a21e2a9e581a6fdf9fd8191156373e17aab75e4dc"
 url = "https://get.helm.sh/helm-v4.3.2-windows-amd64.tar.gz"
 
+[[tools."http:ai-jail"]]
+version = "3.10.2"
+backend = "http:ai-jail"
+specifiers = ["3.10.2"]
+
+[tools."http:ai-jail"."platforms.linux-arm64"]
+checksum = "sha256:65834d68ab063c6c368f22fd178ae9d6f4f0cda40ba3b83073a4d8624cc85f7f"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-aarch64.tar.gz"
+
+[tools."http:ai-jail"."platforms.linux-arm64-musl"]
+checksum = "sha256:65834d68ab063c6c368f22fd178ae9d6f4f0cda40ba3b83073a4d8624cc85f7f"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-aarch64.tar.gz"
+
+[tools."http:ai-jail"."platforms.linux-x64"]
+checksum = "sha256:a7faf18fe251b059019f774314e4f19604659539fdd3420600eaecdd727b888e"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-x86_64.tar.gz"
+
+[tools."http:ai-jail"."platforms.linux-x64-musl"]
+checksum = "sha256:a7faf18fe251b059019f774314e4f19604659539fdd3420600eaecdd727b888e"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-x86_64.tar.gz"
+
+[tools."http:ai-jail"."platforms.macos-arm64"]
+checksum = "sha256:65834d68ab063c6c368f22fd178ae9d6f4f0cda40ba3b83073a4d8624cc85f7f"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-aarch64.tar.gz"
+
+[tools."http:ai-jail"."platforms.macos-x64"]
+checksum = "sha256:a7faf18fe251b059019f774314e4f19604659539fdd3420600eaecdd727b888e"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-x86_64.tar.gz"
+
+[tools."http:ai-jail"."platforms.windows-x64"]
+checksum = "sha256:a7faf18fe251b059019f774314e4f19604659539fdd3420600eaecdd727b888e"
+url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-x86_64.tar.gz"
+
 [[tools."http:jcode"]]
 version = "1.10.0"
 backend = "http:jcode"
