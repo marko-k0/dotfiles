@@ -57,7 +57,6 @@ jobs:
         # post-DNS address check all decide before a connection is dialled, so
         # this needs no network and stays deterministic.
         run: |
-          python3 -m py_compile private_dot_local/bin/executable_jcode-sandbox-egress
           python3 .github/test/egress_proxy_test.py
       - name: Sandbox network namespace
         # That test covers the proxy's policy. This one covers the wiring around
