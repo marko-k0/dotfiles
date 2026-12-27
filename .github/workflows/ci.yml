@@ -50,7 +50,50 @@ jobs:
         # -x: follow the source=/etc/os-release directives in the scripts.
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
-        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_omni-server
+        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_jcode-sandbox private_dot_local/bin/executable_omni-server
+      - name: Sandbox egress policy
+        # The proxy is the only way out of the sandbox, so its refusals are
+        # tested rather than reviewed: allowlist, port, non-CONNECT and the
+        # post-DNS address check all decide before a connection is dialled, so
+        # this needs no network and stays deterministic.
+        run: |
+          python3 .github/test/egress_proxy_test.py
+      - name: Sandbox network namespace
+        # That test covers the proxy's policy. This one covers the wiring around
+        # it: --unshare-net, the per-door relays, the socket bindings, and that
+        # the box has no route of its own. It calls the wrapper's --exec hook, so
+        # it needs no jcode and no mise tools. Skips with exit 0 when the runner
+        # cannot nest namespaces, so it cannot fail on infrastructure the sandbox
+        # does not control.
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap
+          # The relays need gost and the lint job installs no mise tools. The
+          # version is read from the tool manifest so it cannot drift from what
+          # chezmoi installs, and the tarball is checked against the release's
+          # own SHA256SUMS. Any failure leaves the test to skip (it prints why)
+          # rather than failing on a download.
+          version="$(sed -n '/"http:gost":/,/version:/p' .chezmoidata/software.yaml |
+            sed -n 's/.*version: *"\([^"]*\)".*/\1/p' | head -1)"
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64 | arm64) arch=arm64 ;;
+            *) arch="" ;;
+          esac
+          if [ -n "$version" ] && [ -n "$arch" ]; then
+            base="https://github.com/go-gost/gost/releases/download/v${version}"
+            tarball="gost_${version}_linux_${arch}.tar.gz"
+            if curl -fsSL --max-time 90 -o /tmp/gost.tgz "$base/$tarball" &&
+              curl -fsSL --max-time 60 -o /tmp/gost.sums "$base/checksums.txt"; then
+              if (cd /tmp && grep " $tarball\$" gost.sums |
+                    sed "s|$tarball|gost.tgz|" | sha256sum -c --quiet -) &&
+                tar -xzf /tmp/gost.tgz -C /tmp gost; then
+                export JCODE_SANDBOX_GOST=/tmp/gost
+              fi
+            fi
+          fi
+          bash .github/test/netns_smoke.sh
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and

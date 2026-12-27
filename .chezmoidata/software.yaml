@@ -103,6 +103,11 @@ mise:
       url: 'https://github.com/akitaonrails/ai-jail/releases/download/v{{ version }}/ai-jail-linux-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz'
       checksum_url: 'https://github.com/akitaonrails/ai-jail/releases/download/v{{ version }}/ai-jail-linux-{{ arch(x64="x86_64", arm64="aarch64") }}.tar.gz.sha256'
       filter_bins: [ai-jail]
+    "http:gost":  # v3, because v2 cannot bind or dial unix sockets (jcode-sandbox relays)
+      version: "3.3.3"
+      url: 'https://github.com/go-gost/gost/releases/download/v{{ version }}/gost_{{ version }}_linux_{{ arch(x64="amd64", arm64="arm64") }}.tar.gz'
+      checksum_url: 'https://github.com/go-gost/gost/releases/download/v{{ version }}/checksums.txt'
+      filter_bins: [gost]
     protoc: "34.1"       # build-script dependency: substrait/proto codegen
     # same bytes and digests as the default vfox backend either way; aqua is
     # simply the backend the rest of this toolchain uses, and the only one the
