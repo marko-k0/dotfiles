@@ -775,7 +775,9 @@ name at all except through the one door that is a proxy.
 ```mermaid
 flowchart LR
   subgraph SB["sandbox: own netns, only lo"]
-    J["jcode / agent"]
+    J["jcode client"]
+    T["tools run here"]
+    D["jcode daemon<br/>JCODE_HOME, JCODE_RUNTIME_DIR"]
     S1["gost :4000"]
     S2["gost :3128"]
   end
@@ -785,14 +787,18 @@ flowchart LR
     K3["web.sock"]
     L["litellm :4000"]
     P["egress proxy<br/>host allowlist<br/>address guard, 443 only"]
+    HD["host daemon socket<br/>$XDG_RUNTIME_DIR"]
     OM["omnigent :6767"]
     OT["rest of loopback"]
     NET["internet"]
   end
 
-  J -->|"model calls"| S1 --> K1 --> L
-  J -->|"web tools via HTTPS_PROXY"| S2 --> K3 --> P -->|"allowlisted hosts"| NET
+  J <-->|"unix socket"| D
+  D --> T
+  D -->|"model calls"| S1 --> K1 --> L
+  D -->|"web tools via HTTPS_PROXY"| S2 --> K3 --> P -->|"allowlisted hosts"| NET
   L --> NET
+  J -.->|"closed"| HD
   J -.->|"closed"| OM
   J -.->|"closed"| OT
   J -.->|"no DNS, no direct route"| NET
@@ -803,6 +809,38 @@ flowchart LR
 | `127.0.0.1:4000` | the model gateway, always on, so the agent can still think |
 | `127.0.0.1:3128` | `jcode-sandbox-egress`: CONNECT only, port 443 only, host allowlist, and the name is resolved on the host with the answer checked before connecting |
 | `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port. The name is a name (`A-Za-z0-9_-`, not `llm` or `web`), the port is 1-65535 and neither may repeat nor take 4000 or 3128, because both end up in a socket path and in the launcher script |
+
+The daemon is not a door, because it is inside: the whole process tree goes in,
+so a sandboxed `jcode` talks to a daemon in a sandbox rather than the one running
+on the host. `JCODE_HOME` and `JCODE_RUNTIME_DIR` point into the session's own
+state, the host's `$XDG_RUNTIME_DIR` is not mounted (`/run` is a tmpfs), and the
+token and history state in `~/.jcode` is not there. That transport is a path
+socket, which is not namespace-scoped, so `--unshare-net` leaves it working; an
+abstract socket would have been, and the smoke test is what would notice that
+change.
+
+It is one daemon per box, and which box is decided by the invocation. An
+interactive launch keeps the shared state directory, so `--resume` and history
+work across launches and one user keeps one daemon. `jcode-sandbox acp` shares
+one pool (`sessions/pool-acp`), because a daemon per worker is a process per
+worker and `JCODE_SANDBOX_POOL=<name>` picks a different pool. A daemon executes
+tool calls in the process tree and namespace it was started in, so a pool means
+one box for tool calls, with that box's workspace, allowlist and doors; a caller
+that wants a box per client sets `JCODE_SANDBOX_POOL=none`, which gives
+`sessions/session-<time>-<pid>` removed on exit. The box binds `JCODE_HOME` and
+`JCODE_RUNTIME_DIR` rather than the parent, so one session cannot see another
+session's state, and a launch killed outright is pruned by the next one (the
+daemon holds `run/jcode-daemon.lock` for its lifetime, so a lock that can be
+taken is a session that is gone).
+
+The pool's daemon belongs to the first client that started it, so ending that
+client ends the daemon for the whole pool. Measured: the lock is held while the
+owner runs, another box connects to the same socket, and the lock is free the
+moment the owner exits, leaving a stale socket that the next client replaces
+takes over. A worker mid-request at that moment sees a dead connection and a
+fresh daemon appears in the next client's box; nothing on disk is lost, but the
+turn that was in flight fails. Removing that seam needs a pool daemon that no
+session owns, which is not in this change.
 
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
