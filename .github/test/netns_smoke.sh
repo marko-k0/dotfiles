@@ -147,6 +147,38 @@ case "$status_ifaces" in
 esac
 note "--status agrees: no routes, only lo"
 
+#    A terminal is the case a pipe cannot reach, and it is where this broke:
+#    ai-jail refuses `--exec` when stdout is a terminal unless the terminal is
+#    passed through, so `jcode` and `--status` both failed in a real terminal
+#    while every check above passed. `script` makes a pty without CI needing
+#    one, and the pty also puts the launch on the foreground branch of run_box,
+#    which nothing else here exercises.
+if command -v script >/dev/null 2>&1; then
+    pty_cmd=(env
+        JCODE_SANDBOX_WORKSPACE="$WORK/ws"
+        JCODE_SANDBOX_STATE="$WORK/state"
+        JCODE_SANDBOX_CACHE="$WORK/cache"
+        JCODE_SANDBOX_LOGDIR="$WORK/logs"
+        JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist"
+        JCODE_SANDBOX_EGRESS="$EGRESS"
+        JCODE_SANDBOX_AI_JAIL="$AI_JAIL"
+        "$WRAPPER" --status)
+    pty_status="$(script -qec "$(printf '%q ' "${pty_cmd[@]}")" /dev/null 2>&1)" ||
+        fail "--status failed on a terminal:
+$pty_status"
+    case "$pty_status" in
+        *terminal-passthrough*)
+            fail "--status on a terminal was refused instead of passed through:
+$pty_status" ;;
+        *'--- routes:'*) ;;
+        *) fail "--status on a terminal did not report the box:
+$pty_status" ;;
+    esac
+    note "--status works on a terminal"
+else
+    note "script(1) not installed; skipped the terminal check"
+fi
+
 # 2. Around the door. With no route this can only fail, and it is the assertion
 #    that catches an accidental host namespace (where it would succeed).
 code="$(box curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' \
@@ -194,7 +226,9 @@ for cand in 45123 45124 45125 45126; do
     python3 -m http.server "$cand" --bind 127.0.0.1 >"$WORK/logs/host-http.log" 2>&1 &
     host_http=$!
     sleep 0.5
-    if curl -sS -o /dev/null --max-time 3 "http://127.0.0.1:$cand/"; then
+    # Silent on failure: which candidate answers is the question, and a port
+    # someone else holds is the expected way to move to the next one.
+    if curl -sS -o /dev/null --max-time 3 "http://127.0.0.1:$cand/" 2>/dev/null; then
         PUB_PORT=$cand
         gateway=$host_http
         break

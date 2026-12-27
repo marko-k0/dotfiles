@@ -382,7 +382,11 @@ exit 1'
 
 # `--exec` keeps the real terminal: the PTY proxy would sit between the agent
 # and its escape sequences for no gain, and the status bar is redundant next to
-# jcode's own.
+# jcode's own. ai-jail refuses `--exec` when stdout is a terminal unless the
+# terminal is passed through too, and it keys on stdout rather than stdin, so
+# the flag is unconditional: an interactive launch has one, and a launch without
+# one gets the same argv either way. Without it `jcode` and `--status` failed
+# outright in a terminal while every piped run passed.
 
 sandbox() {
     local env_args=(
@@ -458,7 +462,8 @@ sandbox() {
         run_map=(--map "$RUN")
     fi
     "$AI_JAIL_BIN" \
-        --exec --no-status-bar --no-audit-log --no-save-config --no-hide-config \
+        --exec --terminal-passthrough --no-status-bar \
+        --no-audit-log --no-save-config --no-hide-config \
         --no-toolchains --no-mise --private-home --no-agent-state \
         --rw-map "$WORKSPACE" \
         --rw-map "$JHOME" \

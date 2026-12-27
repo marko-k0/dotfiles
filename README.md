@@ -731,6 +731,7 @@ depend on `~/.config/ai-jail/config.toml` having been applied:
 | `~/.jcode/config.toml` (if present) | copy | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/opt`, `/sys`, `/dev`, `/proc` | ro | the base system ai-jail gives every box |
+| the invoking terminal (`--terminal-passthrough`) | rw | jcode is a TUI, and ai-jail refuses `--exec` on a terminal without it; the alternative is its PTY proxy sitting between jcode and your terminal. The same authority an unsandboxed jcode has: a tool can write escape sequences to it |
 | forwarded ports | | the network it is allowed to have, see below |
 
 The gh mount is the token decision, made visible: the box can read the host's

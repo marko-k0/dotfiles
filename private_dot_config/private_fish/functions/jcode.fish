@@ -1,4 +1,4 @@
-# Run jcode inside the bwrap sandbox by default.
+# Run jcode inside the sandbox by default.
 #
 # The daemon runs the tools, and jcode spawns that daemon from whichever client
 # starts first, so "sandboxed sessions" only holds if every entry point starts
