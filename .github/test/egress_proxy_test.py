@@ -56,6 +56,27 @@ def load_proxy():
     return module
 
 
+def audit_has(path, needle, timeout=3.0):
+    """Read the audit log until the line shows up, or the budget runs out.
+
+    The proxy writes a decision before it answers, so the line is normally there
+    when the reply arrives. This still reads with a budget: the assertion is
+    about the record existing, not about the filesystem keeping up with a
+    connection another process just handled.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if needle in fh.read():
+                    return True
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def request(sock_path, payload):
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(5)
@@ -605,10 +626,8 @@ def check_listener(work):
             client.settimeout(5)
             reply = client.recv(4096).decode("latin-1")
         check("a port listener applies the allowlist", "403" in reply, reply.split("\r\n")[0])
-        with open(log, encoding="utf-8") as fh:
-            entries = fh.read()
         check("a refusal on the port listener is in the audit log",
-              "deny\tallowlist\texample.net" in entries)
+              audit_has(log, "deny\tallowlist\texample.net"))
     finally:
         proc.terminate()
         proc.wait(timeout=5)

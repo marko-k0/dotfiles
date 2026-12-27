@@ -465,11 +465,29 @@ pool_daemon_up() {
 
 # `kill -0` alone is not enough: a keeper that died abruptly leaves its pid
 # file behind, and that number can be a different process by the time a stop
-# runs. The command line has to still be this pool's keeper.
+# runs. The command line has to still be this pool's keeper, and its start time
+# has to be the one recorded when it took the pool over, because a pid that was
+# reused has a different start time even when it happens to look similar.
+proc_starttime() {
+    # Field 22 of /proc/<pid>/stat, counted from after the parenthesised command
+    # name: that name can contain spaces and parentheses, so `awk '{print $22}'`
+    # on the raw line is wrong.
+    local stat
+    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+    stat="${stat##*\) }"
+    # shellcheck disable=SC2086  # the fields are the point
+    set -- $stat
+    printf '%s\n' "${20:-}"
+}
+
 pool_owner_matches() {
-    local pid="$1" cmd
+    local pid="$1" cmd since
     [ -n "$pid" ] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
+    since="$(cat "$STATE/owner.since" 2>/dev/null)" || since=""
+    if [ -n "$since" ]; then
+        [ "$(proc_starttime "$pid")" = "$since" ] || return 1
+    fi
     cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" || return 1
     case "$cmd" in *"pool run $POOL_NAME "*) ;; *) return 1 ;; esac
     case "$cmd" in *jcode-sandbox*) return 0 ;; esac
@@ -585,7 +603,7 @@ pool_stop() {
         done
         kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
     fi
-    rm -f "$STATE/owner.pid"
+    rm -f "$STATE/owner.pid" "$STATE/owner.since"
     # The keeper stops the daemon on TERM; this is the check that it did, and it
     # is what `pool status` will report afterwards.
     for _ in $(seq 1 10); do
@@ -919,6 +937,9 @@ if [ "$KEEPER_MODE" = 1 ]; then
         exit 0
     fi
     printf '%s\n' "$$" > "$STATE/owner.pid"
+    # The identity of this keeper, so a pid file that outlived it cannot point at
+    # whatever process got the number next.
+    proc_starttime "$$" >"$STATE/owner.since" 2>/dev/null || true
 fi
 
 # A pooled client needs the daemon up before it maps the pool's runtime dir, and

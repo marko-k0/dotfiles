@@ -100,6 +100,17 @@ grep -q '^keeper: running$' "$WORK/status-1" || fail "status does not see the ke
 grep -q '^daemon: running$' "$WORK/status-1" || fail "status does not see the daemon running"
 note "keeper $KEEPER owns the daemon, in its own session"
 
+# The keeper records its own start time next to the pid, so a pid file that
+# outlived the keeper cannot be read as "whatever process has that number now".
+[ -s "$POOL/owner.since" ] || fail "the keeper did not record its start time"
+keeper_stat="$(cat "/proc/$KEEPER/stat")"
+keeper_stat="${keeper_stat##*) }"
+read -ra keeper_fields <<<"$keeper_stat"
+# Zero-based: index 0 is field 3 of /proc/<pid>/stat, so field 22 (start time) is 19.
+[ "$(cat "$POOL/owner.since")" = "${keeper_fields[19]}" ] ||
+    fail "the recorded start time is not this keeper's"
+note "the keeper records an identity, not just a pid"
+
 # 2b. A client sees the pooled socket and cannot create one of its own: that is
 #     what stops a session from quietly becoming the daemon's owner when it finds
 #     the pool down.
@@ -188,6 +199,23 @@ sb pool status lab >"$WORK/status-2" 2>&1
 grep -q '^keeper: stopped$' "$WORK/status-2" || fail "status still reports a keeper after stop"
 grep -q '^daemon: stopped$' "$WORK/status-2" || fail "status still reports a daemon after stop"
 note "stop takes the keeper and the daemon"
+
+# 6b. Stopping is not "signal whatever the pid file names": a keeper killed
+#     outright leaves the file behind, and by the time a stop runs that number can
+#     belong to an unrelated process. The forged entry names a real process whose
+#     start time is not the recorded one, so neither check accepts it.
+sleep 30 &
+bystander=$!
+printf '%s\n' "$bystander" >"$POOL/owner.pid"
+printf '0\n' >"$POOL/owner.since"
+sb pool stop lab >"$WORK/stop-forged" 2>&1 ||
+    fail "pool stop with a forged pid file failed: $(cat "$WORK/stop-forged")"
+kill -0 "$bystander" 2>/dev/null ||
+    fail "pool stop signalled $bystander, which is not this pool's keeper"
+kill "$bystander" 2>/dev/null
+wait "$bystander" 2>/dev/null
+[ -e "$POOL/owner.pid" ] && fail "pool stop left the forged owner.pid in place"
+note "a pid file that points at another process is not signalled"
 
 # 7. A client that must not start anything says so instead of failing obscurely.
 JCODE_SANDBOX_POOL=lab JCODE_SANDBOX_POOL_AUTOSTART=0 sb --exec true >"$WORK/noauto" 2>&1 &&
