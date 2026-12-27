@@ -584,29 +584,45 @@ pool_stop_box() {
     # the daemon lock, which is what makes a stopped pool look owned. ai-jail execs
     # bwrap with this pool's state paths on its command line, and those are unique
     # per pool, so that is what identifies it.
-    #
-    # A keeper's egress proxy is reaped here too. It deliberately outlives a killed
-    # keeper, because the box and the daemon inside it do, and taking it away would
-    # leave that daemon without an internet door; but once the pool is being
-    # stopped there is nothing left for it to serve.
     local p pid sig=$1
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ -r "$p/cmdline" ] || continue
         local cmd
         cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null)" || continue
-        case "$cmd" in
-            *bwrap*|*ai-jail*)
-                # With the slash: pool "a" and pool "ab" have state paths that
-                # differ only there, and matching the prefix would signal both.
-                case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac ;;
-            *jcode-sandbox-egress*)
-                # With the dash: the session is "pool-<name>-<pid>", and "a" and
-                # "ab" differ only there.
-                case "$cmd" in *"--session pool-$POOL_NAME-"*) ;; *) continue ;; esac ;;
-            *) continue ;;
-        esac
+        case "$cmd" in *bwrap*|*ai-jail*) ;; *) continue ;; esac
+        # With the slash: pool "a" and pool "ab" have state paths that differ
+        # only there, and matching the prefix would signal both.
+        case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac
         kill "-$sig" "$pid" 2>/dev/null || kill "$sig" "$pid" 2>/dev/null || true
+    done
+}
+
+pool_stop_proxy() {
+    # A keeper's egress proxy deliberately outlives its keeper, because the box and
+    # the daemon inside it do, and taking it away would leave that daemon without
+    # an internet door. A stop is where it goes: once the pool is stopped there is
+    # nothing left for it to serve, and a box that died on its own leaves it with
+    # nothing at all, so this runs whatever the daemon did.
+    #
+    # It is identified by its session argument, "pool-<name>-<pid>", which is the
+    # only pool-specific thing on its command line. The pid part has to be a
+    # number: without that, stopping pool "a" would also match the session of pool
+    # "a-b", and take its door with it.
+    local p pid sess rest
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ -r "$p/cmdline" ] || continue
+        local cmd
+        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null) " || continue
+        case "$cmd" in *jcode-sandbox-egress*) ;; *) continue ;; esac
+        case "$cmd" in *"--session "*) ;; *) continue ;; esac
+        sess="${cmd#*--session }"
+        sess="${sess%% *}"
+        case "$sess" in "pool-$POOL_NAME-"*) ;; *) continue ;; esac
+        rest="${sess#"pool-$POOL_NAME-"}"
+        case "$rest" in ''|*[!0-9]*) continue ;; esac
+        kill -TERM "$pid" 2>/dev/null || true
     done
 }
 
@@ -629,17 +645,24 @@ pool_stop() {
     fi
     rm -f "$STATE/owner.pid" "$STATE/owner.since"
     # The keeper stops the daemon on TERM; this is the check that it did, and it
-    # is what `pool status` will report afterwards.
+    # is what `pool status` will report afterwards. `down` rather than an early
+    # return, because the proxy has to be reaped either way: it outlives both its
+    # keeper and, when the box died on its own, everything else that refers to it.
+    local down=0
     for _ in $(seq 1 10); do
-        pool_daemon_up || return 0
+        pool_daemon_up || { down=1; break; }
         sleep 0.2
     done
-    pool_stop_box TERM
-    for _ in $(seq 1 25); do
-        pool_daemon_up || return 0
-        sleep 0.2
-    done
-    pool_stop_box KILL
+    if [ "$down" = 0 ]; then
+        pool_stop_box TERM
+        for _ in $(seq 1 25); do
+            pool_daemon_up || { down=1; break; }
+            sleep 0.2
+        done
+        [ "$down" = 0 ] && pool_stop_box KILL
+    fi
+    # Last, so a daemon that is still being stopped keeps its door while it does.
+    pool_stop_proxy
     sleep 1
     pool_daemon_up && warn "pool $POOL_NAME: the daemon is still holding $RUN/jcode-daemon.lock"
     return 0

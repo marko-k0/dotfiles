@@ -36,10 +36,13 @@ WORK="$(mktemp -d)"
 # a CI runner keeps a box and a stub daemon after the step ends.
 cleanup() {
     sb pool stop lab >/dev/null 2>&1 || true
+    # A proxy this script started by hand to stand in for an orphan is not the
+    # wrapper's to stop, so it is stopped here.
+    pkill -f -- '--session pool-lab-' 2>/dev/null || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-mkdir -p "$WORK/ws"
+mkdir -p "$WORK/ws" "$WORK/logs"
 POOL="$WORK/state/sessions/pool-lab"
 RUN="$POOL/run"
 LOCK="$RUN/jcode-daemon.lock"
@@ -216,6 +219,35 @@ kill "$bystander" 2>/dev/null
 wait "$bystander" 2>/dev/null
 [ -e "$POOL/owner.pid" ] && fail "pool stop left the forged owner.pid in place"
 note "a pid file that points at another process is not signalled"
+
+# 6c. A keeper's proxy outlives its keeper, and a box that died on its own leaves
+#     it with nothing to serve, so a stop has to reap it even when the daemon is
+#     already down: that is the path an early return would skip. Two proxies are
+#     started by hand, one for this pool and one for a pool whose name this one is
+#     a prefix of, because a prefix match would take the second one's door too.
+EGRESS="$ROOT/private_dot_local/bin/executable_jcode-sandbox-egress"
+: >"$WORK/allowlist"
+for spec in "pool-lab-999999" "pool-lab-extra-999998"; do
+    setsid "$EGRESS" --listen 127.0.0.1:0 --allowlist "$WORK/allowlist" \
+        --log "$WORK/logs/orphan.log" --session "$spec" >/dev/null 2>&1 &
+done
+sleep 1
+mine=""
+theirs=""
+for p in /proc/[0-9]*; do
+    cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null) " || continue
+    case "$cmd" in
+        *"--session pool-lab-999999 "*) mine="${p#/proc/}" ;;
+        *"--session pool-lab-extra-999998 "*) theirs="${p#/proc/}" ;;
+    esac
+done
+[ -n "$mine" ] && [ -n "$theirs" ] || fail "the hand-started proxies did not come up"
+sb pool stop lab >/dev/null 2>&1
+kill -0 "$mine" 2>/dev/null && fail "pool stop left the pool's proxy $mine listening"
+kill -0 "$theirs" 2>/dev/null || fail "pool stop took another pool's proxy $theirs with it"
+kill "$theirs" 2>/dev/null
+wait "$theirs" 2>/dev/null
+note "stop reaps the pool's proxy, and only that one"
 
 # 7. A client that must not start anything says so instead of failing obscurely.
 JCODE_SANDBOX_POOL=lab JCODE_SANDBOX_POOL_AUTOSTART=0 sb --exec true >"$WORK/noauto" 2>&1 &&
