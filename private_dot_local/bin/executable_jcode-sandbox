@@ -264,7 +264,7 @@ DOOR_NAMES=()
 DOOR_PORTS=()
 
 net_up() {
-    local spec specs name port waited
+    local spec specs name port waited proxy_args=()
     DOOR_PORTS=(4000)
     DOOR_NAMES=(llm)
     if [ -n "$DOORS" ]; then
@@ -310,11 +310,23 @@ net_up() {
         die "could not create a log under $LOGDIR"
     # 8 and 9 are this launch's locks (see prepare_state and the keeper
     # dispatch); the proxy outlives a SIGKILLed wrapper, so it must not hold them.
+    #
+    # Its own lifetime is decided by whose box it serves. A session's box dies with
+    # the wrapper (`--die-with-parent`), so the proxy goes with it too, and a
+    # SIGKILL cannot leave a listener behind. A keeper's box does not die with the
+    # keeper - that is what lets the next launch adopt the daemon - so its proxy
+    # stays until `pool stop` reaps it, or the daemon it serves would lose the
+    # internet the moment its keeper was killed.
+    proxy_args=()
+    if [ "$KEEPER_MODE" != 1 ]; then
+        proxy_args+=(--exit-with-parent)
+    fi
     "$EGRESS_PROXY" \
         --listen 127.0.0.1:0 \
         --allowlist "$ALLOWLIST" \
         --log "$LOGDIR/net-egress.log" \
         --session "$(basename "$STATE")-$$" \
+        "${proxy_args[@]}" \
         >"$PROXY_LOG" 2>&1 8>&- 9>&- &
     HOST_PIDS+=("$!")
     waited=0
@@ -488,7 +500,7 @@ pool_owner_matches() {
     if [ -n "$since" ]; then
         [ "$(proc_starttime "$pid")" = "$since" ] || return 1
     fi
-    cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" || return 1
+    cmd="$( { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null)" || return 1
     case "$cmd" in *"pool run $POOL_NAME "*) ;; *) return 1 ;; esac
     case "$cmd" in *jcode-sandbox*) return 0 ;; esac
     return 1
@@ -572,16 +584,28 @@ pool_stop_box() {
     # the daemon lock, which is what makes a stopped pool look owned. ai-jail execs
     # bwrap with this pool's state paths on its command line, and those are unique
     # per pool, so that is what identifies it.
+    #
+    # A keeper's egress proxy is reaped here too. It deliberately outlives a killed
+    # keeper, because the box and the daemon inside it do, and taking it away would
+    # leave that daemon without an internet door; but once the pool is being
+    # stopped there is nothing left for it to serve.
     local p pid sig=$1
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ -r "$p/cmdline" ] || continue
         local cmd
-        cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
-        case "$cmd" in *bwrap*|*ai-jail*) ;; *) continue ;; esac
-        # With the slash: pool "a" and pool "ab" have state paths that differ
-        # only there, and matching the prefix would signal both.
-        case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac
+        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null)" || continue
+        case "$cmd" in
+            *bwrap*|*ai-jail*)
+                # With the slash: pool "a" and pool "ab" have state paths that
+                # differ only there, and matching the prefix would signal both.
+                case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac ;;
+            *jcode-sandbox-egress*)
+                # With the dash: the session is "pool-<name>-<pid>", and "a" and
+                # "ab" differ only there.
+                case "$cmd" in *"--session pool-$POOL_NAME-"*) ;; *) continue ;; esac ;;
+            *) continue ;;
+        esac
         kill "-$sig" "$pid" 2>/dev/null || kill "$sig" "$pid" 2>/dev/null || true
     done
 }

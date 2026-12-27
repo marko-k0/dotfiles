@@ -296,7 +296,21 @@ note "acp shares the default pool, read-only in the client box"
 pool_state="$WORK/state/sessions/pool-acp"
 keeper_pid="$(cat "$pool_state/owner.pid" 2>/dev/null)" ||
     fail "the acp pool has no owner.pid"
-pgrep -f "jcode-sandbox-egress.*--session pool-acp-" >/dev/null ||
+# The keeper's own proxy, selected by the session argument it was started with
+# rather than by "any proxy for this pool": clients of a pool have proxies too,
+# and those belong to the client's lifetime.
+session_proxies() {
+    local p cmd
+    for p in /proc/[0-9]*; do
+        # The braces matter: the redirection is what fails when a pid is gone,
+        # and its message is printed by the shell, not by `tr`.
+        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null ) " || continue
+        case "$cmd" in *jcode-sandbox-egress*) ;; *) continue ;; esac
+        case "$cmd" in *"--session $1 "*) printf '%s\n' "${p#/proc/}" ;; esac
+    done
+}
+keeper_proxy="$(session_proxies "pool-acp-$keeper_pid")"
+[ -n "$keeper_proxy" ] ||
     fail "the acp pool has no egress proxy, so the lock holders prove nothing"
 holders="$(for f in /proc/[0-9]*/fd/*; do
     if [ "$(readlink "$f" 2>/dev/null)" = "$pool_state/keeper.lock" ]; then
@@ -308,6 +322,13 @@ done | sort -u | tr '\n' ' ')"
     fail "keeper.lock is held by '$holders', not only by keeper $keeper_pid"
 note "the pool lock is held by the keeper, not by its proxy or its box"
 JCODE_SANDBOX_POOL=acp wrap pool stop acp >/dev/null 2>&1 || true
+# The keeper's proxy outlives a keeper killed outright, because the box and the
+# daemon inside it do and they still need a door; a stop is what reaps it.
+for pid in $keeper_proxy; do
+    kill -0 "$pid" 2>/dev/null &&
+        fail "the pool's egress proxy $pid outlived pool stop"
+done
+note "stop takes the pool's egress proxy with it"
 
 a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
     fail "an opted-out acp launch did not report its runtime dir"

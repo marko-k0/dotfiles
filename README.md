@@ -870,6 +870,14 @@ execute in the namespace the daemon was started in, so the daemon must not belon
 to a session. What the owner does not change is that a pool is one box: every
 client it serves shares that namespace, that workspace and those doors.
 
+The egress proxy belongs to the box it serves, not to the wrapper that started
+it. A session's box dies with its wrapper, so its proxy leaves with the wrapper
+too, and a `SIGKILL` cannot leave a listener behind. A keeper's box does not die
+with the keeper - that is what lets the next launch adopt the daemon - so its
+proxy stays while the pool is up and `pool stop` is what reaps it. Neither
+holds the keeper's lock either way: a killed keeper's pool is replaceable
+because nothing it started keeps `keeper.lock` open.
+
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
 subdomains, or a bare `*` for any public host or address). It ships as a bare

@@ -440,8 +440,12 @@ def bind_listener(args):
 def exit_with_parent():
     """Ask the kernel to signal this process when its parent dies.
 
-    The wrapper stops the proxy on exit, but a SIGKILL bypasses that, and the
-    listener it leaves behind is a door nobody is watching. Best effort: prctl is
+    The wrapper stops the proxy on exit, but a SIGKILL bypasses that, and a
+    listener left behind outlives the cleanup that would have stopped it. This is
+    opt-in because whose lifetime the proxy belongs to is the caller's question:
+    a session's proxy serves a box that dies with the wrapper, while a pool
+    keeper's proxy serves a box that does not, and killing it there would take
+    the internet away from a daemon that is still running. Best effort: prctl is
     Linux-only, and a proxy that cannot ask for this still works.
     """
     try:
@@ -463,6 +467,8 @@ def main():
     parser.add_argument("--allowlist", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--session", default="-")
+    parser.add_argument("--exit-with-parent", action="store_true",
+                        help="Leave when the process that started this one is gone.")
     parser.add_argument("--allow-port", type=int, action="append", metavar="PORT",
                         help="Port a CONNECT may target. Repeatable, default 443 only.")
     parser.add_argument("--allow-private-destinations", action="store_true",
@@ -474,7 +480,8 @@ def main():
     args = parser.parse_args()
 
     exact, suffix, allow_all = load_allowlist(args.allowlist)
-    exit_with_parent()
+    if args.exit_with_parent:
+        exit_with_parent()
     srv, where_bound = bind_listener(args)
     srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
     srv.log_path, srv.session = args.log, args.session
