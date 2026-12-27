@@ -17,7 +17,11 @@
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
 #   - the toolchain, read-only, for each of ~/.local/bin, ~/.local/share/mise
 #     and ~/.gitconfig that exists
-#   - its own state, read-write (sessions, socket), separate from ~/.jcode
+#   - its own state, read-write (sessions, socket), separate from ~/.jcode. An
+#     interactive session shares that state across launches so --resume works; an
+#     ACP client gets its own, because a daemon runs tool calls in the namespace
+#     it was started in and two boxes on one daemon means the later session's
+#     tools run in the earlier one's box
 #   - a host cache directory as ~/.cache, which it cannot rename
 #   - ~/.jcode/config.toml, read-only, for the providers and models you already
 #     configured (provider keys in it are not passed through the environment)
@@ -41,9 +45,52 @@
 set -euo pipefail
 
 WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
-STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+STATE_BASE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+# Interactive sessions share state on purpose: that is what makes --resume and
+# history work across launches, and one user wants one daemon. Concurrent ACP
+# clients do not share it. A daemon executes tool calls in the process tree and
+# namespace it was started in, so a daemon shared between boxes means the second
+# session's tools run inside the first session's box, with its workspace,
+# allowlist and doors - and when the first session exits, the second loses its
+# daemon mid-turn. So the key comes from the invocation, not from the user:
+#
+#   jcode-sandbox                 -> $STATE_BASE                shared, kept
+#   jcode-sandbox acp ...         -> $STATE_BASE/sessions/pool-acp        one pool, kept
+#   JCODE_SANDBOX_POOL=<name>     -> $STATE_BASE/sessions/pool-<name>     one pool, kept
+#   JCODE_SANDBOX_POOL=none       -> $STATE_BASE/sessions/session-<id>    per client, removed
+#   JCODE_SANDBOX_SESSION=1       -> the per-client form, for any mode
+#
+# A pool is one daemon and therefore one box for tool calls. The first client to
+# start it owns it, so its lifetime is that launch's: the pool is the cheap form,
+# not the isolated one.
+STATE="$STATE_BASE"
+SESSION_KEY=""
 JHOME="$STATE/home"
 RUN="$STATE/run"
+settle_state() {
+    # Runs before anything is created, so a failed launch leaves nothing behind.
+    # Precedence: an explicit pool name, an explicit opt-out, then the mode.
+    local pool="${JCODE_SANDBOX_POOL:-}"
+    case "$pool" in
+        *[!A-Za-z0-9_-]*)
+            die "JCODE_SANDBOX_POOL must be letters, digits, '-' or '_' (or 'none')" ;;
+    esac
+    if [ "$pool" = none ]; then
+        SESSION_KEY="session-$(date +%s)-$$"
+    elif [ -n "$pool" ]; then
+        SESSION_KEY="pool-$pool"
+    elif [ "${1:-}" = acp ]; then
+        # Every ACP client is a worker in some run, and a daemon per worker is a
+        # process per worker: pool them unless asked not to.
+        SESSION_KEY="pool-acp"
+    elif [ "${JCODE_SANDBOX_SESSION:-0}" = 1 ]; then
+        SESSION_KEY="session-$(date +%s)-$$"
+    fi
+    [ -n "$SESSION_KEY" ] || return 0
+    STATE="$STATE_BASE/sessions/$SESSION_KEY"
+    JHOME="$STATE/home"
+    RUN="$STATE/run"
+}
 # Language caches live outside $STATE on purpose. $STATE is mounted read-write
 # inside the sandbox, so anything under it can be replaced by a session, and a
 # symlink left at a bind source makes the next launch mount whatever it points
@@ -217,6 +264,12 @@ net_down() {
     if [ -n "$HELPERDIR" ] && [ -d "$HELPERDIR" ]; then
         rm -rf "$HELPERDIR"
     fi
+    # A per-client state directory belongs to this launch and dies with it: the
+    # daemon inside the box is already gone by now, so nothing else holds it.
+    # Only the pattern this script makes is removed, never a pooled or shared one.
+    case "$STATE" in
+        "$STATE_BASE"/sessions/session-*) [ -d "$STATE" ] && rm -rf "$STATE" ;;
+    esac
     HELPERDIR=""
     EMPTY_CONFIG=""
     LAUNCHER=""
@@ -467,7 +520,8 @@ sandbox() {
         --bind "$CACHE" "$HOME/.cache" \
         "${OPTIONAL_RO[@]}" \
         "${JCODE_RO[@]}" \
-        --bind "$STATE" "$STATE" \
+        --bind "$JHOME" "$JHOME" \
+        --bind "$RUN" "$RUN" \
         "${config_args[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
@@ -475,6 +529,22 @@ sandbox() {
         "${net_args[@]}" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
         -- "$@"
+}
+
+prune_sessions() {
+    # A launch killed with SIGKILL leaves its state directory behind, and each one
+    # carries a home directory. The daemon holds run/jcode-daemon.lock for its
+    # lifetime, so a lock that can be taken means the owner is gone; that is more
+    # reliable than an mtime, which a quiet session does not update.
+    local d
+    [ -d "$STATE_BASE/sessions" ] || return 0
+    for d in "$STATE_BASE"/sessions/session-*; do
+        [ -d "$d" ] || continue
+        [ "$d" = "$STATE" ] && continue
+        if flock -n "$d/run/jcode-daemon.lock" true 2>/dev/null; then
+            rm -rf "$d"
+        fi
+    done
 }
 
 prepare_state() {
@@ -495,6 +565,10 @@ prepare_state() {
     done
     mkdir -p "$JHOME" "$RUN" "$CACHE" "$LOGDIR"
     chmod 0700 "$STATE" "$JHOME" "$RUN" "$LOGDIR"
+    if [ -n "$SESSION_KEY" ]; then
+        chmod 0700 "$STATE_BASE" "$STATE_BASE/sessions" 2>/dev/null || true
+        prune_sessions
+    fi
     # Everything the host creates and then hands to bwrap is written here, in a
     # directory no session is ever given: a file a session can rewrite between
     # creation and use is a file it can decide the contents of.
@@ -580,11 +654,21 @@ if [ ! -t 0 ]; then
     trap 'on_signal 130' INT
 fi
 
+# Which state this invocation uses: shared for an interactive session, its own
+# for an ACP client, or a pool when one was named. Before --status so that the
+# mode is visible, and before anything is created so a failure leaves nothing.
+settle_state "${1:-}"
+
 if [ "${1:-}" = "--status" ]; then
     prepare_rundir
     prepare_state
     printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
         "${JCODE_BIN:-not installed}" "$WORKSPACE" "$STATE" "$NETWORK"
+    case "$SESSION_KEY" in
+        '') printf 'state scope: shared, kept across launches\n' ;;
+        pool-*) printf 'state scope: %s (pooled, kept)\n' "$SESSION_KEY" ;;
+        *) printf 'state scope: %s (per client, removed on exit)\n' "$SESSION_KEY" ;;
+    esac
     if [ "$NETWORK" = "isolated" ]; then
         printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
         if [ -n "$DOORS" ]; then

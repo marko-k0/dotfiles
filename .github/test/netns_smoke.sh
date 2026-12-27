@@ -70,6 +70,10 @@ cd "$WORK/ws" || fail "could not enter $WORK/ws"
 
 # Everything the wrapper writes stays under $WORK: no host state, no real log
 # directory, and a state directory this test owns.
+#
+# `box` runs an arbitrary command with --exec. `jbox` runs jcode itself (here a
+# stub) the way a session does, which is the only way to exercise the mode the
+# state scope depends on: --exec is not `acp`.
 box() {
     JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
     JCODE_SANDBOX_STATE="$WORK/state" \
@@ -79,6 +83,17 @@ box() {
     JCODE_SANDBOX_EGRESS="$EGRESS" \
     JCODE_SANDBOX_GOST="$GOST" \
         "$WRAPPER" --exec "$@"
+}
+
+jbox() {
+    JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
+    JCODE_SANDBOX_STATE="$WORK/state" \
+    JCODE_SANDBOX_CACHE="$WORK/cache" \
+    JCODE_SANDBOX_LOGDIR="$WORK/logs" \
+    JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
+    JCODE_SANDBOX_EGRESS="$EGRESS" \
+    JCODE_SANDBOX_GOST="$GOST" \
+        "$WRAPPER" "$@"
 }
 
 printf 'netns smoke: allowlist=%s blocked=%s\n' "$ALLOWED" "$BLOCKED"
@@ -141,5 +156,116 @@ doors="$(box sh -c 'ls /run/jcode-sandbox' 2>&1)" ||
 box sh -c 'test -S /run/jcode-sandbox/web.sock' ||
     fail "the egress door is not a socket in the box"
 note "doors: $(echo "$doors" | tr '\n' ' ')"
+
+# 6. The daemon. An interactive session's tools run in the daemon, not in the
+#    client, so its socket has to work inside the namespace and a host session's
+#    daemon has to stay outside it. jcode's transport is a path socket under
+#    $JCODE_RUNTIME_DIR, and path sockets are not namespace-scoped, so
+#    --unshare-net leaves them working. That is worth asserting: an abstract
+#    socket would be scoped to the namespace, and this is the check that would
+#    notice the day the transport changes shape.
+runtime="$(box sh -c 'printf %s "${JCODE_RUNTIME_DIR:-}"')" ||
+    fail "could not read JCODE_RUNTIME_DIR in the box"
+[ -n "$runtime" ] ||
+    fail "the box has no JCODE_RUNTIME_DIR, so a daemon writes its socket wherever HOME points"
+case "$runtime" in
+    "$WORK/state"/*) ;;
+    *) fail "JCODE_RUNTIME_DIR is $runtime, outside this session's state: a daemon there is shared with the host" ;;
+esac
+box sh -c 'test -d "$JCODE_RUNTIME_DIR"' ||
+    fail "JCODE_RUNTIME_DIR is missing in the box, so the daemon cannot create its socket"
+if box sh -c 'command -v python3 >/dev/null 2>&1'; then
+    box python3 -c '
+import os, socket, threading
+path = os.path.join(os.environ["JCODE_RUNTIME_DIR"], "probe.sock")
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(path)
+srv.listen(1)
+
+def serve():
+    conn, _ = srv.accept()
+    conn.sendall(conn.recv(16))
+    conn.close()
+
+t = threading.Thread(target=serve)
+t.start()
+cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+cli.connect(path)
+cli.sendall(b"ping")
+assert cli.recv(16) == b"ping", "the daemon transport did not echo"
+t.join()
+cli.close()
+srv.close()
+os.unlink(path)
+' || fail "a unix socket under JCODE_RUNTIME_DIR does not round-trip in the box"
+    note "unix socket round-trip under JCODE_RUNTIME_DIR"
+else
+    note "python3 is not in the box, so the socket round-trip was not attempted"
+fi
+
+# The socket a host session's daemon listens on: /run is a tmpfs in the box and
+# $XDG_RUNTIME_DIR is not mounted, so the path does not exist there. This is what
+# stops a sandboxed session from driving, or being driven by, the host daemon.
+host_rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+box sh -c 'test ! -e "$1"' _ "$host_rt/jcode.sock" ||
+    fail "the host daemon socket $host_rt/jcode.sock is visible in the box"
+note "host daemon socket not reachable"
+
+# 7. State scope. A daemon executes tool calls in the box it was started in, so
+#    two sessions sharing one daemon means the second session's tools run inside
+#    the first session's box, with its workspace, allowlist and doors. Interactive
+#    sessions share (that is what --resume needs), ACP clients share one pool by
+#    default because a daemon per worker is a process per worker, and the opt-outs
+#    are explicit so a caller that cares about isolation can say so.
+shared_rt="$(box sh -c 'printf %s "$JCODE_RUNTIME_DIR"')"
+case "$shared_rt" in
+    "$WORK/state"/*) ;;
+    *) fail "an interactive launch uses $shared_rt, not the shared state under $WORK/state" ;;
+esac
+# The stub lives in the workspace, which the box can see; the $JCODE_RUNTIME_DIR
+# in it is meant for the box to expand, not this shell.
+stub="$WORK/ws/jcode-stub"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nprintf %%s "$JCODE_RUNTIME_DIR"\n' > "$stub"
+chmod +x "$stub"
+
+acp_rt="$(JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
+    fail "an acp launch did not report its runtime dir"
+case "$acp_rt" in
+    "$WORK/state/sessions/pool-acp/"*) ;;
+    *) fail "acp uses $acp_rt, not the default pool: workers would each start a daemon" ;;
+esac
+note "acp shares the default pool"
+
+a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
+    fail "an opted-out acp launch did not report its runtime dir"
+b="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
+    fail "a second opted-out acp launch did not report its runtime dir"
+[ "$a" != "$shared_rt" ] ||
+    fail "JCODE_SANDBOX_POOL=none reused the shared state: two boxes would share one daemon"
+[ "$a" != "$b" ] ||
+    fail "JCODE_SANDBOX_POOL=none gave two launches the same state ($a): concurrent sessions would share a daemon"
+case "$a" in
+    "$WORK/state/sessions/session-"*) ;;
+    *) fail "per-client state is $a, outside the sessions directory of $WORK/state" ;;
+esac
+# The directory is this launch's own and has to be gone afterwards, or every
+# killed worker would leave a home directory behind.
+[ -n "$a" ] && [ ! -e "$(dirname "$a")" ] ||
+    fail "the per-client state $(dirname "$a") was not removed on exit"
+note "per-client state is separate and removed on exit"
+
+# 8. A named pool is shared and kept, so the next worker in the run reuses it.
+p="$(JCODE_SANDBOX_POOL=alpha box sh -c 'printf %s "$JCODE_RUNTIME_DIR"')" ||
+    fail "a pooled launch did not report its runtime dir"
+q="$(JCODE_SANDBOX_POOL=alpha box sh -c 'printf %s "$JCODE_RUNTIME_DIR"')" ||
+    fail "the second pooled launch did not report its runtime dir"
+[ "$p" = "$q" ] || fail "JCODE_SANDBOX_POOL=alpha did not share one state ($p vs $q)"
+case "$p" in
+    "$WORK/state/sessions/pool-alpha/"*) ;;
+    *) fail "pooled state is $p, not under sessions/pool-alpha" ;;
+esac
+[ -d "$(dirname "$p")" ] || fail "pooled state $(dirname "$p") was removed on exit"
+note "pooled state shared and kept"
 
 printf 'all netns smoke checks passed\n'
