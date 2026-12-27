@@ -1,37 +1,31 @@
 # ai-jail policy for the sandboxed harnesses, managed by chezmoi.
 #
-# The box comes from ai-jail: its own network namespace with no route, Landlock,
-# seccomp, rlimits, a tmpfs $HOME, and one CONNECT proxy it sets up itself. The
-# reason to prefer it over ~/.local/bin/jcode-sandbox is that it already does all
-# of that, per harness, with presets, in one pinned binary.
+# The box is ai-jail's: its own network namespace, no route, Landlock, seccomp,
+# rlimits, a tmpfs $HOME, and the relays that make named host ports reachable
+# from inside. This file holds the policy; the launcher sets jcode's state and
+# hands the session to ai-jail.
 #
-# What it does not decide is where egress goes. `network = false` suppresses its
-# built-in allowlist (the registries and github), which leaves the namespace and
-# no route; the only way out is then a forwarded port, and that port is the
-# egress proxy: one door, one allowlist, one audit log, `*` allowed if that is
-# what ~/.config/jcode-sandbox/allowlist says. See the README section on sandbox
-# options and PR #53 for the proxy itself.
+# Egress: `network = false` suppresses the built-in allowlist (github and the
+# package registries), which leaves the namespace with no route at all. The only
+# way out is then a forwarded port, and that port is the local egress proxy: one
+# allowlist, one address guard, one audit line per decision. The proxy is also
+# the only place that can say "any public host", because it resolves the name
+# and checks the answer; ai-jail cannot express a wildcard (`--allow-host '*'`
+# has no effect) and its `--network` posture shares the host namespace outright,
+# host loopback included.
 #
-# Not wired yet, on purpose in this draft:
-#   - the wrapper still starts its own bwrap; delegating to ai-jail is the point
-#     of that change and is not finished
-#   - the proxy listens on a unix socket; it needs a loopback TCP listener so
-#     a forwarded port can reach it
-#
-# The posture below is measured on ai-jail 3.10.2: with the built-in allowlist
-# off and one forwarded port, the jail has no route (0 lines), a relayed
-# 127.0.0.1:6767 answers 200, and a direct https request fails to resolve. That
-# is the same shape as the bwrap wrapper in #53, which is why this is a
-# replacement rather than an addition.
+# Toolchain caches stay on, which is ai-jail's default: they are jail-owned
+# copies on disk, and a session that builds should not fill the tmpfs $HOME and
+# then lose everything on exit.
 [commands.jcode]
 # jcode runs tools in its daemon, so the daemon has to be inside the box. The
-# preset's default is to hand the jail the host's ~/.jcode read-write, which
-# would also hand it the daemon socket, the history and the account pool.
+# preset's default grants `agent_state`, which binds the host's ~/.jcode
+# read-write and would hand the jail the daemon socket, the session history and
+# the account pool. The launcher maps its own state directory instead, which is
+# also what keeps one sandboxed session from attaching to another's daemon.
 agent_state = false
 # Host loopback services, by port: the model gateway, and the egress proxy. A
 # private namespace reaches them only through these relays.
 forward_ports = [4000, 3129]
-# Registry egress is what the agent's own installs would need; the proxy door
-# already answers for the hosts on the allowlist, so the built-in list is off.
+# No built-in allowlist: the forwarded proxy is the only way out.
 network = false
-no_toolchains = true
