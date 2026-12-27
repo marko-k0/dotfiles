@@ -833,14 +833,29 @@ session's state, and a launch killed outright is pruned by the next one (the
 daemon holds `run/jcode-daemon.lock` for its lifetime, so a lock that can be
 taken is a session that is gone).
 
-The pool's daemon belongs to the first client that started it, so ending that
-client ends the daemon for the whole pool. Measured: the lock is held while the
-owner runs, another box connects to the same socket, and the lock is free the
-moment the owner exits, leaving a stale socket that the next client replaces
-takes over. A worker mid-request at that moment sees a dead connection and a
-fresh daemon appears in the next client's box; nothing on disk is lost, but the
-turn that was in flight fails. Removing that seam needs a pool daemon that no
-session owns, which is not in this change.
+A pool's daemon belongs to no session. `jcode-sandbox pool start <name>` launches
+a keeper in a detached box (its own session, so no terminal signal and no parent
+death reaches it), the keeper holds `run/jcode-daemon.lock` and restarts the
+daemon whenever it lets go, and a pooled client maps the pool's runtime directory
+read-only: it can connect, and it cannot create a socket, so a pool that is down
+fails closed with the command to start it instead of quietly making this session
+the owner. `jcode-sandbox pool status <name>` says whether the keeper and the
+daemon are up, and `pool stop <name>` takes both down, including the box, because
+a group signal alone does not reliably kill bwrap.
+
+On a machine with systemd, `jcode-pool@<name>.service` is the same keeper under a
+supervisor that restarts it (`Restart=always`, `KillMode=control-group`), owned by
+the user manager so it outlives every login:
+
+```fish
+systemctl --user start jcode-pool@acp     # the pool acp clients use by default
+jcode-sandbox pool status acp             # keeper and daemon, from the wrapper
+```
+
+Both paths keep the same invariant, and it is the one that matters: tool calls
+execute in the namespace the daemon was started in, so the daemon must not belong
+to a session. What the owner does not change is that a pool is one box: every
+client it serves shares that namespace, that workspace and those doors.
 
 The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
