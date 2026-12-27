@@ -18,10 +18,10 @@ forwarded port (see jcode-sandbox). This process is the policy for that port:
 
 An empty or missing allowlist denies everything: this fails closed.
 
-The listener is a loopback port by default because the box can only be given
-ports: ai-jail forwards host loopback ports into the namespace, and nothing else
-crosses. `--socket` still exists for a caller that can mount a path, which is
-how the unit tests drive the policy without claiming a port.
+The listener is an IPv4 loopback port by default because the box can only be
+given ports: ai-jail forwards host loopback ports into the namespace, and
+nothing else crosses. `--socket` still exists for a caller that can mount a path,
+which is how the unit tests drive the policy without claiming a port.
 """
 import argparse
 import ipaddress
@@ -72,14 +72,29 @@ def log_field(value):
     return "".join(out)
 
 
+# The audit destination failing is a state this process has to say out loud:
+# traffic that is carried without a record is exactly what the log exists to
+# prevent, so the first failure prints on stderr and the caller that starts the
+# proxy refuses to serve at all (see main).
+_audit_lock = threading.Lock()
+_audit_failed = [False]
+
+
 def log_line(path, fields):
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     text = "\t".join([stamp] + [log_field(f) for f in fields])
     try:
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(text + "\n")
-    except OSError:
-        pass
+        return True
+    except OSError as exc:
+        with _audit_lock:
+            first = not _audit_failed[0]
+            _audit_failed[0] = True
+        if first:
+            print(f"egress proxy: cannot write the audit log {path}: {exc}",
+                  file=sys.stderr, flush=True)
+        return False
 
 
 def load_allowlist(path):
@@ -351,6 +366,20 @@ class Handler(socketserver.BaseRequestHandler):
         # The client is done sending; give the response the rest of the budget
         # rather than a second. An abandoned tunnel is released by the deadline.
         back.join(PUMP_GRACE)
+        if back.is_alive():
+            # An upstream that never answers and never closes holds the back pump
+            # past the budget. It is woken through the channel it selects on (a
+            # descriptor closed from another thread is not a wake event), and the
+            # upstream is shut down so a write stuck in sendall fails too.
+            try:
+                wake_w.send(b"x")
+            except OSError:
+                pass
+            try:
+                upstream.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            back.join(5)
         # The client socket belongs to socketserver, which closes it after this
         # returns; closing the upstream here also releases a back pump still
         # waiting in recv.
@@ -389,7 +418,11 @@ def bind_listener(args):
     try:
         address = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
-        sys.exit(f"jcode-sandbox-egress: --listen wants a literal loopback address, got {host!r}")
+        sys.exit(f"jcode-sandbox-egress: --listen wants a literal IPv4 loopback address, got {host!r}")
+    if address.version != 4:
+        # The listener below is AF_INET, so accepting ::1 here would mean failing
+        # in bind() with a message that explains nothing.
+        sys.exit(f"jcode-sandbox-egress: --listen wants an IPv4 loopback address, got {address}")
     if not address.is_loopback:
         # The port is a door into a namespace with no route. On anything but
         # loopback it would be a proxy any host on the network could use.
@@ -408,8 +441,8 @@ def main():
     where.add_argument("--socket", metavar="PATH",
                        help="Listen on a unix socket at PATH.")
     where.add_argument("--listen", metavar="ADDR:PORT",
-                       help="Listen on a loopback ADDR:PORT; PORT may be 0 to let "
-                            "the kernel choose, and the chosen port is printed.")
+                       help="Listen on an IPv4 loopback ADDR:PORT; PORT may be 0 to "
+                            "let the kernel choose, and the chosen port is printed.")
     parser.add_argument("--allowlist", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--session", default="-")
@@ -433,8 +466,10 @@ def main():
     print(f"egress proxy on {where_bound}: "
           f"{'any host' if allow_all else f'{len(exact)} exact hosts, {len(suffix)} suffix entries'}",
           file=sys.stderr, flush=True)
-    log_line(args.log, [args.session, "start", f"exact={len(exact)}",
-                        f"suffix={len(suffix)}", f"any={allow_all}"])
+    if not log_line(args.log, [args.session, "start", f"exact={len(exact)}",
+                               f"suffix={len(suffix)}", f"any={allow_all}"]):
+        sys.exit(f"jcode-sandbox-egress: the audit log {args.log} is not writable; "
+                 "refusing to carry traffic that would not be recorded")
     srv.serve_forever()
 
 

@@ -229,6 +229,8 @@ PROXY_PORT=""
 # a shared, truncated file lets that older process write at its old offset: a
 # launch then reads a port nobody is listening on.
 PROXY_LOG=""
+# Held for the lifetime of a per-client launch; see prepare_state.
+STATE_LOCK_FD=""
 
 net_down() {
     local status="${1:-0}"
@@ -461,10 +463,34 @@ pool_daemon_up() {
         ! flock -n "$RUN/jcode-daemon.lock" true 2>/dev/null
 }
 
+# `kill -0` alone is not enough: a keeper that died abruptly leaves its pid
+# file behind, and that number can be a different process by the time a stop
+# runs. The command line has to still be this pool's keeper.
+pool_owner_matches() {
+    local pid="$1" cmd
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" || return 1
+    case "$cmd" in *"pool run $POOL_NAME "*) ;; *) return 1 ;; esac
+    case "$cmd" in *jcode-sandbox*) return 0 ;; esac
+    return 1
+}
+
 pool_owner_up() {
-    local pid
-    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+    pool_owner_matches "$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+}
+
+# A keeper started by `jcode-pool@.service` is restarted by its unit a second
+# after it is killed, so stopping it by pid is a lie: the pool comes back. The
+# unit is what has to be stopped, and this is how the wrapper knows.
+pool_owner_is_unit() {
+    local pid="$1" cgroup
+    [ -n "$pid" ] || return 1
+    cgroup="$(cat "/proc/$pid/cgroup" 2>/dev/null)" || return 1
+    case "$cgroup" in
+        *"jcode-pool@${POOL_NAME}.service"*) return 0 ;;
+    esac
+    return 1
 }
 
 pool_wait() {
@@ -535,7 +561,9 @@ pool_stop_box() {
         local cmd
         cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
         case "$cmd" in *bwrap*|*ai-jail*) ;; *) continue ;; esac
-        case "$cmd" in *"$STATE"*) ;; *) continue ;; esac
+        # With the slash: pool "a" and pool "ab" have state paths that differ
+        # only there, and matching the prefix would signal both.
+        case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac
         kill "-$sig" "$pid" 2>/dev/null || kill "$sig" "$pid" 2>/dev/null || true
     done
 }
@@ -543,7 +571,10 @@ pool_stop_box() {
 pool_stop() {
     local pid
     pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if pool_owner_is_unit "$pid"; then
+        die "pool $POOL_NAME is owned by systemd; stop it with: systemctl --user stop jcode-pool@$POOL_NAME"
+    fi
+    if pool_owner_matches "$pid"; then
         # The keeper is a session leader, and the box it started is a child of a
         # subshell of it, so the group is what has to go: killing only the keeper
         # leaves the box holding the daemon lock as an orphan.
@@ -574,15 +605,17 @@ pool_stop() {
 
 prune_sessions() {
     # A launch killed with SIGKILL leaves its state directory behind, and each one
-    # carries a home directory. The daemon holds run/jcode-daemon.lock for its
-    # lifetime, so a lock that can be taken means the owner is gone; that is more
-    # reliable than an mtime, which a quiet session does not update.
+    # carries a home directory. The lock that says "in use" is session.lock, held
+    # by the launch for its whole lifetime (see prepare_state): the daemon's own
+    # lock is not a liveness signal, because `--exec` and `jcode run` never start
+    # a daemon and an ACP client has not taken the daemon lock yet at the moment
+    # the next launch prunes.
     local d
     [ -d "$STATE_BASE/sessions" ] || return 0
     for d in "$STATE_BASE"/sessions/session-*; do
         [ -d "$d" ] || continue
         [ "$d" = "$STATE" ] && continue
-        if flock -n "$d/run/jcode-daemon.lock" true 2>/dev/null; then
+        if flock -n "$d/session.lock" true 2>/dev/null; then
             rm -rf "$d"
         fi
     done
@@ -608,6 +641,18 @@ prepare_state() {
     chmod 0700 "$STATE" "$JHOME" "$RUN" "$LOGDIR"
     if [ -n "$SESSION_KEY" ]; then
         chmod 0700 "$STATE_BASE" "$STATE_BASE/sessions" 2>/dev/null || true
+        # A per-client state belongs to exactly one launch, so an exclusive lock
+        # on it held from here to process exit is what keeps another launch from
+        # pruning it while it runs. A pool is shared by several clients on
+        # purpose, so it is not locked: nothing prunes a pool directory.
+        case "$SESSION_KEY" in
+            session-*)
+                exec {STATE_LOCK_FD}>"$STATE/session.lock" ||
+                    die "could not open $STATE/session.lock"
+                flock -n "$STATE_LOCK_FD" ||
+                    die "$STATE is in use by another launch"
+                ;;
+        esac
         prune_sessions
     fi
     # jcode's providers file. It cannot be mapped read-only: a read-only map
@@ -616,17 +661,22 @@ prepare_state() {
     # and that directory is where the daemon keeps its socket. A copy is
     # installed instead, refreshed on every launch, so the file in the box is the
     # host's current one at the moment the session starts.
-    if [ -L "$JHOME/config.toml" ]; then
-        die "$JHOME/config.toml is a symlink; remove it and retry (a sandboxed session can replace it)"
-    fi
+    #
+    # It is written to a fresh file and renamed over the destination, never
+    # copied onto it: a running session can replace the path with a symlink (its
+    # home is writable), and `cp` would follow that link and rewrite a host file
+    # outside the sandbox. rename(2) replaces the directory entry, so whatever is
+    # there is replaced rather than followed.
+    local staged
+    staged="$(mktemp "$JHOME/.config.toml.XXXXXXXX")" ||
+        die "could not create a staged config next to $JHOME/config.toml"
     if [ -r "$HOME/.jcode/config.toml" ]; then
-        cmp -s "$HOME/.jcode/config.toml" "$JHOME/config.toml" ||
-            ( umask 077; cp "$HOME/.jcode/config.toml" "$JHOME/config.toml" ) ||
-            die "could not install $JHOME/config.toml"
-    elif [ ! -e "$JHOME/config.toml" ]; then
-        ( umask 077; : > "$JHOME/config.toml" ) ||
-            die "could not create $JHOME/config.toml"
+        cat -- "$HOME/.jcode/config.toml" >"$staged" ||
+            die "could not read $HOME/.jcode/config.toml"
     fi
+    chmod 0600 "$staged" || die "could not set the mode on $staged"
+    mv -f -- "$staged" "$JHOME/config.toml" ||
+        die "could not install $JHOME/config.toml"
 }
 
 # `--status` and `--exec` share the runner below, which needs these defined
@@ -643,13 +693,19 @@ BOX_PID=""
 # tool call into a lost session.
 run_box() {
     local pid rc=0
+    # fd 9 is the keeper's lock (see the keeper dispatch). It is closed here, and
+    # not just in the box command below, because run_box forks a subshell for a
+    # non-interactive session and that subshell outlives a keeper that is killed:
+    # an inherited descriptor would keep the pool locked out until the orphaned
+    # box finished, and the point of the lock is that a killed keeper can be
+    # replaced. Closing a descriptor that is not open is a no-op.
     if [ -t 0 ]; then
-        sandbox "$@"
+        sandbox "$@" 9>&-
         return 0
     fi
     # `<&0` on purpose: bash redirects an asynchronous command's stdin from
     # /dev/null, and a piped session still needs the real one.
-    sandbox "$@" 0<&0 &
+    sandbox "$@" 9>&- 0<&0 &
     pid=$!
     BOX_PID=$pid
     wait "$pid" || rc=$?
@@ -827,7 +883,21 @@ prepare_state
 
 # The keeper records its own pid, so `pool status` and `pool stop` address the
 # process that is actually holding the box rather than a launcher that exited.
+#
+# One keeper per pool, and the lock is what enforces it: a client that loses a
+# race, a second client starting at the same moment, and the systemd unit all
+# end up here, and only the first one past `flock -n` keeps going. Without it
+# two keepers share one `owner.pid` and both restart the same daemon.
+# The descriptor is a fixed number because the box has to be started with it
+# closed: an inherited descriptor keeps the lock held by the box after its keeper
+# is gone, and the box is what dies with the keeper (--die-with-parent). A pool
+# whose keeper was killed has to be recoverable by the next launch.
 if [ "$KEEPER_MODE" = 1 ]; then
+    exec 9>"$STATE/keeper.lock" || die "pool: cannot open $STATE/keeper.lock"
+    if ! flock -n 9; then
+        printf 'pool %s: a keeper already owns %s\n' "$POOL_NAME" "$STATE" >&2
+        exit 0
+    fi
     printf '%s\n' "$$" > "$STATE/owner.pid"
 fi
 

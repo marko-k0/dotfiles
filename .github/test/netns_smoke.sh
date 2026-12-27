@@ -75,7 +75,8 @@ cd "$WORK/ws" || fail "could not enter $WORK/ws"
 #
 # `box` runs an arbitrary command with --exec. `jbox` runs jcode itself (here a
 # stub) the way a session does, which is the only way to exercise the mode the
-# state scope depends on: --exec is not `acp`.
+# state scope depends on: --exec is not `acp`. `wrap` is the wrapper's own
+# subcommands (pool, --status), which take no --exec.
 box() {
     JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
     JCODE_SANDBOX_STATE="$WORK/state" \
@@ -85,6 +86,17 @@ box() {
     JCODE_SANDBOX_EGRESS="$EGRESS" \
     JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
         "$WRAPPER" --exec "$@"
+}
+
+wrap() {
+    JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
+    JCODE_SANDBOX_STATE="$WORK/state" \
+    JCODE_SANDBOX_CACHE="$WORK/cache" \
+    JCODE_SANDBOX_LOGDIR="$WORK/logs" \
+    JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
+    JCODE_SANDBOX_EGRESS="$EGRESS" \
+    JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
+        "$WRAPPER" "$@"
 }
 
 jbox() {
@@ -275,7 +287,7 @@ JCODE_SANDBOX_POOL=acp box sh -c 'test -S "$1"' _ "$acp_rt/jcode.sock" ||
 JCODE_SANDBOX_POOL=acp box sh -c 'touch "$1/probe" 2>/dev/null && exit 1 || exit 0' _ "$acp_rt" ||
     fail "a pooled client can write into the pool runtime dir"
 note "acp shares the default pool, read-only in the client box"
-JCODE_SANDBOX_POOL=acp box pool stop acp >/dev/null 2>&1 || true
+JCODE_SANDBOX_POOL=acp wrap pool stop acp >/dev/null 2>&1 || true
 
 a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
     fail "an opted-out acp launch did not report its runtime dir"
@@ -294,5 +306,45 @@ esac
 [ -n "$a" ] && [ ! -e "$(dirname "$a")" ] ||
     fail "the per-client state $(dirname "$a") was not removed on exit"
 note "per-client state is separate and removed on exit"
+
+# 8. A live per-client launch is not pruned, even with no daemon in it: `--exec`
+#    and `jcode run` never start one, so the daemon lock cannot be the liveness
+#    signal. The launch holds its own lock for as long as it runs, and the next
+#    launch prunes by that.
+JCODE_SANDBOX_SESSION=1 JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
+    JCODE_SANDBOX_STATE="$WORK/state" JCODE_SANDBOX_CACHE="$WORK/cache" \
+    JCODE_SANDBOX_LOGDIR="$WORK/logs" JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
+    JCODE_SANDBOX_EGRESS="$EGRESS" JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
+    "$WRAPPER" --exec sleep 30 >/dev/null 2>&1 &
+live_pid=$!
+sleep 2
+# This launch prunes as it starts and removes its own state when it exits, so
+# what is left afterwards is exactly what pruning decided to keep.
+JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" box --exec true >/dev/null 2>&1 || true
+survivors=0
+for d in "$WORK"/state/sessions/session-*; do
+    [ -d "$d" ] || continue
+    flock -n "$d/session.lock" true 2>/dev/null || survivors=$((survivors + 1))
+done
+[ "$survivors" -ge 1 ] ||
+    fail "a launch that is still running lost its state directory to pruning"
+note "a running launch keeps its state while another launch prunes"
+kill "$live_pid" 2>/dev/null || true
+wait "$live_pid" 2>/dev/null || true
+
+# 9. A session cannot turn the providers copy into a host-file overwrite. Its
+#    home is writable, so the path can be a link to anything on the host; the
+#    install has to replace the link rather than write through it.
+hostish="$WORK/host-file"
+printf 'do not touch\n' > "$hostish"
+mkdir -p "$WORK/state/home"
+ln -sfn "$hostish" "$WORK/state/home/config.toml"
+box true >"$WORK/symlink-run" 2>&1 ||
+    fail "a launch with a symlinked providers file failed: $(cat "$WORK/symlink-run")"
+[ -L "$WORK/state/home/config.toml" ] &&
+    fail "the providers file is still a symlink after a launch"
+[ "$(cat "$hostish")" = "do not touch" ] ||
+    fail "a launch wrote through the providers symlink into a host file"
+note "a symlinked providers file is replaced, not followed"
 
 printf 'all netns smoke checks passed\n'

@@ -835,19 +835,25 @@ one box for tool calls, with that box's workspace, allowlist and doors; a caller
 that wants a box per client sets `JCODE_SANDBOX_POOL=none`, which gives
 `sessions/session-<time>-<pid>` removed on exit. The box maps `JCODE_HOME` and
 `JCODE_RUNTIME_DIR` rather than the parent, so one session cannot see another
-session's state, and a launch killed outright is pruned by the next one (the
-daemon holds `run/jcode-daemon.lock` for its lifetime, so a lock that can be
-taken is a session that is gone).
+session's state, and a launch killed outright is pruned by the next one: a
+per-client launch holds `session.lock` for as long as it runs, so a lock that can
+be taken is a launch that is gone. The daemon's own lock is not that signal,
+because `--exec` and `jcode run` never start a daemon and an ACP client has not
+taken it yet at the moment another launch prunes.
 
 A pool's daemon belongs to no session. `jcode-sandbox pool start <name>` launches
 a keeper in a detached box (its own session, so no terminal signal and no parent
-death reaches it), the keeper holds `run/jcode-daemon.lock` and restarts the
-daemon whenever it lets go, and a pooled client maps the pool's runtime directory
+death reaches it), one keeper per pool is enforced by a lock it holds for its
+lifetime (`keeper.lock`, closed for the box, so a killed keeper stays
+replaceable), the keeper holds `run/jcode-daemon.lock` and restarts the daemon
+whenever it lets go, and a pooled client maps the pool's runtime directory
 read-only: it can connect, and it cannot create a socket, so a pool that is down
 fails closed with the command to start it instead of quietly making this session
 the owner. `jcode-sandbox pool status <name>` says whether the keeper and the
 daemon are up, and `pool stop <name>` takes both down, including the box, because
-a group signal alone does not reliably kill it.
+a group signal alone does not reliably kill it. When the keeper belongs to
+`jcode-pool@<name>.service` the wrapper refuses instead of pretending: that unit
+restarts what is killed, so the unit is what has to be stopped.
 
 On a machine with systemd, `jcode-pool@<name>.service` is the same keeper under a
 supervisor that restarts it (`Restart=always`, `KillMode=control-group`), owned by

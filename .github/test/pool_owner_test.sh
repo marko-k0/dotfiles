@@ -117,6 +117,16 @@ sb pool start lab >"$WORK/start2" 2>&1 || fail "a second pool start failed: $(ca
 [ "$(keeper_pid)" = "$KEEPER" ] || fail "a second pool start replaced the keeper"
 note "a second start reuses the keeper"
 
+# 3b. A keeper started by another route - the systemd unit, or a client that lost
+#     the start race - has to stand down, or two of them share one owner.pid and
+#     both restart the same daemon. The lock is what decides it.
+JCODE_SANDBOX_POOL_KEEPER=1 sb pool run lab >"$WORK/keeper2" 2>&1 ||
+    fail "a second keeper did not exit cleanly: $(cat "$WORK/keeper2")"
+grep -q 'a keeper already owns' "$WORK/keeper2" ||
+    fail "a second keeper did not say why it stood down: $(cat "$WORK/keeper2")"
+[ "$(keeper_pid)" = "$KEEPER" ] || fail "a second keeper took over owner.pid"
+note "a second keeper stands down instead of sharing the pool"
+
 # 4. A daemon that dies must come back without anyone asking. The stub holder is
 #    given a lifetime so it can exit on its own; its pid is namespaced, so this is
 #    the only way to make it crash from outside the box.

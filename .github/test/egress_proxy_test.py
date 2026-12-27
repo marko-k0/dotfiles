@@ -613,7 +613,9 @@ def check_listener(work):
         proc.terminate()
         proc.wait(timeout=5)
 
-    for label, where in (("a wildcard address", "0.0.0.0:0"), ("a host name", "localhost:0")):
+    for label, where in (("a wildcard address", "0.0.0.0:0"),
+                         ("a host name", "localhost:0"),
+                         ("an IPv6 address", "[::1]:0")):
         result = subprocess.run(
             [sys.executable, PROXY, "--listen", where, "--allowlist", allow,
              "--log", log],
@@ -621,6 +623,16 @@ def check_listener(work):
         )
         check(f"--listen refuses {label}", result.returncode != 0,
               result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "")
+
+    # The audit log is the point of the door, so a destination that cannot be
+    # written has to stop the process rather than let traffic pass unrecorded.
+    result = subprocess.run(
+        [sys.executable, PROXY, "--listen", "127.0.0.1:0", "--allowlist", allow,
+         "--log", os.path.join(work, "no-such-dir", "egress.log")],
+        capture_output=True, text=True, timeout=30,
+    )
+    check("an unwritable audit log stops the proxy", result.returncode != 0,
+          result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "")
 
 
 def main():
