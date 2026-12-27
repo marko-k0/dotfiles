@@ -844,8 +844,9 @@ taken it yet at the moment another launch prunes.
 A pool's daemon belongs to no session. `jcode-sandbox pool start <name>` launches
 a keeper in a detached box (its own session, so no terminal signal and no parent
 death reaches it), one keeper per pool is enforced by a lock it holds for its
-lifetime (`keeper.lock`, closed for the box, so a killed keeper stays
-replaceable), the keeper holds `run/jcode-daemon.lock` and restarts the daemon
+lifetime (`keeper.lock`, on a fixed descriptor that is closed for the box and for
+the egress proxy, so a keeper killed outright stays replaceable), the keeper holds
+`run/jcode-daemon.lock` and restarts the daemon
 whenever it lets go, and a pooled client maps the pool's runtime directory
 read-only: it can connect, and it cannot create a socket, so a pool that is down
 fails closed with the command to start it instead of quietly making this session

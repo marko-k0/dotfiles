@@ -229,8 +229,6 @@ PROXY_PORT=""
 # a shared, truncated file lets that older process write at its old offset: a
 # launch then reads a port nobody is listening on.
 PROXY_LOG=""
-# Held for the lifetime of a per-client launch; see prepare_state.
-STATE_LOCK_FD=""
 
 net_down() {
     local status="${1:-0}"
@@ -310,12 +308,14 @@ net_up() {
     # reach the proxy as a malformed request and land in its audit log).
     PROXY_LOG="$(mktemp "$LOGDIR/net-proxy.XXXXXXXX.log")" ||
         die "could not create a log under $LOGDIR"
+    # 8 and 9 are this launch's locks (see prepare_state and the keeper
+    # dispatch); the proxy outlives a SIGKILLed wrapper, so it must not hold them.
     "$EGRESS_PROXY" \
         --listen 127.0.0.1:0 \
         --allowlist "$ALLOWLIST" \
         --log "$LOGDIR/net-egress.log" \
         --session "$(basename "$STATE")-$$" \
-        >"$PROXY_LOG" 2>&1 &
+        >"$PROXY_LOG" 2>&1 8>&- 9>&- &
     HOST_PIDS+=("$!")
     waited=0
     while [ "$waited" -lt 200 ]; do
@@ -645,12 +645,16 @@ prepare_state() {
         # on it held from here to process exit is what keeps another launch from
         # pruning it while it runs. A pool is shared by several clients on
         # purpose, so it is not locked: nothing prunes a pool directory.
+        # fd 8 (and fd 9 for a pool keeper, below). The numbers are fixed
+        # because every process this launch starts has to be started with them
+        # closed: a descriptor that travels into something which outlives the
+        # wrapper - the egress proxy when a SIGKILL bypasses the cleanup - keeps
+        # the lock held and the state unprunable.
         case "$SESSION_KEY" in
             session-*)
-                exec {STATE_LOCK_FD}>"$STATE/session.lock" ||
+                exec 8>"$STATE/session.lock" ||
                     die "could not open $STATE/session.lock"
-                flock -n "$STATE_LOCK_FD" ||
-                    die "$STATE is in use by another launch"
+                flock -n 8 || die "$STATE is in use by another launch"
                 ;;
         esac
         prune_sessions
@@ -667,16 +671,31 @@ prepare_state() {
     # home is writable), and `cp` would follow that link and rewrite a host file
     # outside the sandbox. rename(2) replaces the directory entry, so whatever is
     # there is replaced rather than followed.
-    local staged
-    staged="$(mktemp "$JHOME/.config.toml.XXXXXXXX")" ||
-        die "could not create a staged config next to $JHOME/config.toml"
+    # A host that has no config.toml leaves the file alone: a session that
+    # configured jcode inside the box keeps what it saved, and an empty file is
+    # only created when there is nothing there at all. The previous form of this
+    # always installed something, which erased the in-box settings on every
+    # launch.
     if [ -r "$HOME/.jcode/config.toml" ]; then
+        local staged
+        staged="$(mktemp "$JHOME/.config.toml.XXXXXXXX")" ||
+            die "could not create a staged config next to $JHOME/config.toml"
         cat -- "$HOME/.jcode/config.toml" >"$staged" ||
             die "could not read $HOME/.jcode/config.toml"
+        chmod 0600 "$staged" || die "could not set the mode on $staged"
+        mv -f -- "$staged" "$JHOME/config.toml" ||
+            die "could not install $JHOME/config.toml"
+    elif [ -L "$JHOME/config.toml" ]; then
+        # jcode writes a file here, never a link, so a link is something the
+        # session left behind. Removing it is the only safe answer: following it
+        # is the hazard, and leaving it lets the next launch's jcode write
+        # through it.
+        rm -f -- "$JHOME/config.toml" ||
+            die "could not remove the symlinked $JHOME/config.toml"
+    elif [ ! -e "$JHOME/config.toml" ]; then
+        ( umask 077; : >"$JHOME/config.toml" ) ||
+            die "could not create $JHOME/config.toml"
     fi
-    chmod 0600 "$staged" || die "could not set the mode on $staged"
-    mv -f -- "$staged" "$JHOME/config.toml" ||
-        die "could not install $JHOME/config.toml"
 }
 
 # `--status` and `--exec` share the runner below, which needs these defined
@@ -693,19 +712,20 @@ BOX_PID=""
 # tool call into a lost session.
 run_box() {
     local pid rc=0
-    # fd 9 is the keeper's lock (see the keeper dispatch). It is closed here, and
-    # not just in the box command below, because run_box forks a subshell for a
-    # non-interactive session and that subshell outlives a keeper that is killed:
-    # an inherited descriptor would keep the pool locked out until the orphaned
-    # box finished, and the point of the lock is that a killed keeper can be
-    # replaced. Closing a descriptor that is not open is a no-op.
+    # 8 and 9 are this launch's locks (see prepare_state and the keeper
+    # dispatch). They are closed here, and not just in the box command below,
+    # because run_box forks a subshell for a non-interactive session and that
+    # subshell outlives a keeper that is killed: an inherited descriptor would
+    # keep the pool locked out until the orphaned box finished, and the point of
+    # the lock is that a killed keeper can be replaced. Closing a descriptor that
+    # is not open is a no-op.
     if [ -t 0 ]; then
-        sandbox "$@" 9>&-
+        sandbox "$@" 8>&- 9>&-
         return 0
     fi
     # `<&0` on purpose: bash redirects an asynchronous command's stdin from
     # /dev/null, and a piped session still needs the real one.
-    sandbox "$@" 9>&- 0<&0 &
+    sandbox "$@" 8>&- 9>&- 0<&0 &
     pid=$!
     BOX_PID=$pid
     wait "$pid" || rc=$?

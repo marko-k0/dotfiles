@@ -287,6 +287,26 @@ JCODE_SANDBOX_POOL=acp box sh -c 'test -S "$1"' _ "$acp_rt/jcode.sock" ||
 JCODE_SANDBOX_POOL=acp box sh -c 'touch "$1/probe" 2>/dev/null && exit 1 || exit 0' _ "$acp_rt" ||
     fail "a pooled client can write into the pool runtime dir"
 note "acp shares the default pool, read-only in the client box"
+
+# The pool's lock is held by the keeper and by nothing the keeper started.  Both
+# lock descriptors are closed for the box and for the egress proxy because the
+# proxy outlives a wrapper that is killed outright: a proxy holding keeper.lock
+# would keep a killed keeper's pool dead, since every replacement would find the
+# lock taken. Asserted through /proc because that is where the answer is.
+pool_state="$WORK/state/sessions/pool-acp"
+keeper_pid="$(cat "$pool_state/owner.pid" 2>/dev/null)" ||
+    fail "the acp pool has no owner.pid"
+pgrep -f "jcode-sandbox-egress.*--session pool-acp-" >/dev/null ||
+    fail "the acp pool has no egress proxy, so the lock holders prove nothing"
+holders="$(for f in /proc/[0-9]*/fd/*; do
+    if [ "$(readlink "$f" 2>/dev/null)" = "$pool_state/keeper.lock" ]; then
+        f="${f#/proc/}"
+        printf '%s\n' "${f%%/*}"
+    fi
+done | sort -u | tr '\n' ' ')"
+[ "$holders" = "$keeper_pid " ] ||
+    fail "keeper.lock is held by '$holders', not only by keeper $keeper_pid"
+note "the pool lock is held by the keeper, not by its proxy or its box"
 JCODE_SANDBOX_POOL=acp wrap pool stop acp >/dev/null 2>&1 || true
 
 a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
@@ -346,5 +366,28 @@ box true >"$WORK/symlink-run" 2>&1 ||
 [ "$(cat "$hostish")" = "do not touch" ] ||
     fail "a launch wrote through the providers symlink into a host file"
 note "a symlinked providers file is replaced, not followed"
+
+# With no host config to install, a session's own saved config survives: the
+# install is "copy the host's file in", not "reset this file every launch".
+# HOME is faked to hide the host's config, so the toolchain that runs the proxy
+# (a mise shim on PATH) is told where it lives instead of looking under $HOME.
+fakehome="$WORK/fakehome"
+realhome="$HOME"
+mkdir -p "$fakehome" "$WORK/state/home"
+printf 'sandbox-only = true\n' >"$WORK/state/home/config.toml"
+HOME="$fakehome" \
+MISE_DATA_DIR="$realhome/.local/share/mise" \
+MISE_CONFIG_DIR="$realhome/.config/mise" \
+MISE_CACHE_DIR="$realhome/.cache/mise" \
+MISE_STATE_DIR="$realhome/.local/state/mise" \
+JCODE_SANDBOX_WORKSPACE="$WORK/ws" JCODE_SANDBOX_STATE="$WORK/state" \
+JCODE_SANDBOX_CACHE="$WORK/cache" JCODE_SANDBOX_LOGDIR="$WORK/logs" \
+JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" JCODE_SANDBOX_EGRESS="$EGRESS" \
+JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
+    "$WRAPPER" --exec true >"$WORK/keep-run" 2>&1 ||
+    fail "a launch with no host config failed: $(cat "$WORK/keep-run")"
+grep -qx 'sandbox-only = true' "$WORK/state/home/config.toml" ||
+    fail "a launch without a host config replaced the sandbox's own config"
+note "a sandbox-saved config survives a launch that has no host config"
 
 printf 'all netns smoke checks passed\n'

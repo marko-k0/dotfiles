@@ -24,9 +24,11 @@ nothing else crosses. `--socket` still exists for a caller that can mount a path
 which is how the unit tests drive the policy without claiming a port.
 """
 import argparse
+import ctypes
 import ipaddress
 import os
 import selectors
+import signal
 import socket
 import socketserver
 import sys
@@ -435,6 +437,21 @@ def bind_listener(args):
     return srv, f"{shown}:{bound[1]}"
 
 
+def exit_with_parent():
+    """Ask the kernel to signal this process when its parent dies.
+
+    The wrapper stops the proxy on exit, but a SIGKILL bypasses that, and the
+    listener it leaves behind is a door nobody is watching. Best effort: prctl is
+    Linux-only, and a proxy that cannot ask for this still works.
+    """
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    except (OSError, AttributeError):
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     where = parser.add_mutually_exclusive_group(required=True)
@@ -457,6 +474,7 @@ def main():
     args = parser.parse_args()
 
     exact, suffix, allow_all = load_allowlist(args.allowlist)
+    exit_with_parent()
     srv, where_bound = bind_listener(args)
     srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
     srv.log_path, srv.session = args.log, args.session
