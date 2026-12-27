@@ -884,6 +884,7 @@ url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail
 [tools."http:ai-jail"."platforms.windows-x64"]
 checksum = "sha256:a7faf18fe251b059019f774314e4f19604659539fdd3420600eaecdd727b888e"
 url = "https://github.com/akitaonrails/ai-jail/releases/download/v3.10.2/ai-jail-linux-x86_64.tar.gz"
+
 [[tools."http:gost"]]
 version = "3.3.3"
 backend = "http:gost"
