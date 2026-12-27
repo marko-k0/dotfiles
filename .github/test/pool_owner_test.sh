@@ -1,0 +1,189 @@
+#!/bin/bash
+# Who owns a pool, and does it come back when it dies?
+#
+# The daemon runs tool calls in the namespace it was started in, so it must not
+# belong to a session: a session ends and takes every other client's daemon with
+# it, and whichever client notices first quietly becomes the new owner in its own
+# box. The owner here is a detached keeper, and the client side of that (a
+# read-only runtime directory) is asserted in netns_smoke.sh, where a box exists.
+#
+# No internet and no real jcode: a stub that speaks only `server start` and
+# `server stop` is enough, which is what makes this a CI step at all. A daemon
+# inside a box has a namespaced pid, so a crash is simulated with a holder that
+# expires on its own rather than being killed from the outside.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+WRAPPER="$ROOT/private_dot_local/bin/executable_jcode-sandbox"
+STUB_SRC="$ROOT/.github/test/fixtures/stub-jcode-lifecycle.py"
+
+note() { printf '  %s\n' "$*"; }
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    if [ -n "${WORK:-}" ] && [ -f "$WORK/state/sessions/pool-lab/owner.log" ]; then
+        printf -- '--- owner.log:\n' >&2
+        tail -10 "$WORK/state/sessions/pool-lab/owner.log" >&2
+    fi
+    exit 1
+}
+
+[ -x "$WRAPPER" ] || fail "$WRAPPER is missing"
+command -v python3 >/dev/null 2>&1 || fail "python3 is not installed"
+command -v flock >/dev/null 2>&1 || fail "flock is not installed"
+
+WORK="$(mktemp -d)"
+# Keepers are detached on purpose, so they outlive this script: stop them here or
+# a CI runner keeps a box and a stub daemon after the step ends.
+cleanup() {
+    sb pool stop lab >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+mkdir -p "$WORK/ws"
+POOL="$WORK/state/sessions/pool-lab"
+RUN="$POOL/run"
+LOCK="$RUN/jcode-daemon.lock"
+
+# The stub has to live in the workspace: that is the only path a launch of this
+# wrapper is guaranteed to see, and a fake jcode outside it would not resolve.
+STUB="$WORK/ws/jcode-stub"
+cp "$STUB_SRC" "$STUB"
+chmod +x "$STUB"
+cd "$WORK/ws" || fail "could not enter $WORK/ws"
+
+sb() {
+    JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
+    JCODE_SANDBOX_STATE="$WORK/state" \
+    JCODE_SANDBOX_CACHE="$WORK/cache" \
+    JCODE_SANDBOX_LOGDIR="$WORK/logs" \
+    JCODE_SANDBOX_NETWORK=shared \
+    JCODE_SANDBOX_BIN="$STUB" \
+        "$WRAPPER" "$@"
+}
+
+daemon_up() {
+    [ -f "$LOCK" ] && [ -S "$RUN/jcode.sock" ] &&
+        ! flock -n "$LOCK" true 2>/dev/null
+}
+
+wait_for() {
+    local what=$1
+    for _ in $(seq 1 100); do
+        "$what" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+keeper_pid() { cat "$POOL/owner.pid" 2>/dev/null || true; }
+stub_pid() { cat "$RUN/stub-daemon.pid" 2>/dev/null || true; }
+
+printf 'pool owner: %s\n' "$WORK"
+
+# 1. Nothing is running yet.
+sb pool status lab >"$WORK/status-0" 2>&1 || fail "pool status failed"
+grep -q '^keeper: stopped$' "$WORK/status-0" || fail "a pool reported a keeper before one was started"
+grep -q '^daemon: stopped$' "$WORK/status-0" || fail "a pool reported a daemon before one was started"
+note "status before start reports stopped"
+
+# 2. Starting a pool leaves a keeper that owns the daemon.
+sb pool start lab >"$WORK/start" 2>&1 || fail "pool start failed: $(cat "$WORK/start")"
+wait_for daemon_up || fail "the daemon never came up after pool start"
+KEEPER="$(keeper_pid)"
+[ -n "$KEEPER" ] || fail "the keeper did not record its pid"
+kill -0 "$KEEPER" 2>/dev/null || fail "the recorded keeper pid $KEEPER is not running"
+# Detached: its session id is its own, so no terminal signal reaches it.
+SID="$(ps -o sid= -p "$KEEPER" 2>/dev/null | tr -d ' ')"
+[ "$SID" = "$KEEPER" ] || fail "the keeper (pid $KEEPER) is not a session leader (sid ${SID:-none})"
+sb pool status lab >"$WORK/status-1" 2>&1
+grep -q '^keeper: running$' "$WORK/status-1" || fail "status does not see the keeper running"
+grep -q '^daemon: running$' "$WORK/status-1" || fail "status does not see the daemon running"
+note "keeper $KEEPER owns the daemon, in its own session"
+
+# 2b. A client sees the pooled socket and cannot create one of its own: that is
+#     what stops a session from quietly becoming the daemon's owner when it finds
+#     the pool down.
+JCODE_SANDBOX_POOL=lab sb --exec sh -c '
+    test -S "$JCODE_RUNTIME_DIR/jcode.sock" || { echo "no pooled socket visible"; exit 1; }
+    if touch "$JCODE_RUNTIME_DIR/probe" 2>/dev/null; then
+        echo "the pool runtime dir is writable in the client box"
+        exit 1
+    fi
+' >"$WORK/ro" 2>&1 || fail "a pooled client is not read-only over the pool: $(cat "$WORK/ro")"
+note "a client sees the socket and cannot create one"
+
+# 3. Starting again is a no-op, not a second keeper.
+sb pool start lab >"$WORK/start2" 2>&1 || fail "a second pool start failed: $(cat "$WORK/start2")"
+[ "$(keeper_pid)" = "$KEEPER" ] || fail "a second pool start replaced the keeper"
+note "a second start reuses the keeper"
+
+# 4. A daemon that dies must come back without anyone asking. The stub holder is
+#    given a lifetime so it can exit on its own; its pid is namespaced, so this is
+#    the only way to make it crash from outside the box.
+sb pool stop lab >/dev/null 2>&1
+JCODE_SANDBOX_ENV_PASSTHROUGH=STUB_CRASH_AFTER STUB_CRASH_AFTER=3 \
+    sb pool start lab >"$WORK/start-crash" 2>&1 ||
+    fail "pool start with a crash timer failed: $(cat "$WORK/start-crash")"
+wait_for daemon_up || fail "the daemon never came up for the crash test"
+FIRST="$(stub_pid)"
+[ -n "$FIRST" ] || fail "the stub daemon did not record its pid"
+for _ in $(seq 1 100); do
+    SECOND="$(stub_pid)"
+    [ -n "$SECOND" ] && [ "$SECOND" != "$FIRST" ] && break
+    sleep 0.2
+done
+[ -n "${SECOND:-}" ] && [ "$SECOND" != "$FIRST" ] ||
+    fail "the keeper did not restart the daemon after it exited (still $FIRST)"
+wait_for daemon_up || fail "the daemon is not up after the restart"
+note "daemon crash recovered without a client: $FIRST -> $SECOND"
+sb pool stop lab >/dev/null 2>&1
+
+# 5. Two ways for a keeper to die, because they need different outcomes.
+#    5a: only the keeper process dies. The box it started is a child of a subshell
+#        of it, so bwrap and the daemon can outlive it; the next start must adopt
+#        that daemon with a fresh keeper rather than leave it unowned.
+#    5b: the keeper's whole session dies. Nothing is left, so the next start has to
+#        build both.
+sb pool start lab >"$WORK/start3" 2>&1 || fail "pool start failed after the crash test: $(cat "$WORK/start3")"
+sleep 1
+KEEPER="$(keeper_pid)"
+[ -n "$KEEPER" ] || fail "no keeper recorded before the kill test"
+kill -KILL "$KEEPER" 2>/dev/null
+sleep 1
+sb pool start lab >"$WORK/start4" 2>&1 ||
+    fail "pool start failed after the keeper was killed: $(cat "$WORK/start4")"
+NEW_KEEPER="$(keeper_pid)"
+[ -n "$NEW_KEEPER" ] && [ "$NEW_KEEPER" != "$KEEPER" ] ||
+    fail "no new keeper took over after $KEEPER was killed"
+wait_for daemon_up || fail "the daemon is not up under a new keeper"
+note "keeper death recovered: $KEEPER -> $NEW_KEEPER"
+
+kill -KILL -- "-$NEW_KEEPER" 2>/dev/null || kill -KILL "$NEW_KEEPER" 2>/dev/null
+sleep 2
+sb pool start lab >"$WORK/start5" 2>&1 ||
+    fail "pool start failed after the whole keeper session was killed: $(cat "$WORK/start5")"
+FRESH="$(keeper_pid)"
+[ -n "$FRESH" ] && [ "$FRESH" != "$NEW_KEEPER" ] ||
+    fail "no keeper after the session was killed"
+wait_for daemon_up || fail "the daemon is not up after a session kill"
+note "keeper session death recovered: $NEW_KEEPER -> $FRESH"
+
+# 6. Stopping a pool takes the daemon with it, so the next launch does not think
+#    the pool is still owned.
+sb pool stop lab >"$WORK/stop" 2>&1 || fail "pool stop failed: $(cat "$WORK/stop")"
+if daemon_up; then
+    fail "the daemon outlived pool stop"
+fi
+sb pool status lab >"$WORK/status-2" 2>&1
+grep -q '^keeper: stopped$' "$WORK/status-2" || fail "status still reports a keeper after stop"
+grep -q '^daemon: stopped$' "$WORK/status-2" || fail "status still reports a daemon after stop"
+note "stop takes the keeper and the daemon"
+
+# 7. A client that must not start anything says so instead of failing obscurely.
+JCODE_SANDBOX_POOL=lab JCODE_SANDBOX_POOL_AUTOSTART=0 sb --exec true >"$WORK/noauto" 2>&1 &&
+    fail "a pooled client with autostart off did not complain about a stopped pool"
+grep -q 'pool lab is not running' "$WORK/noauto" ||
+    fail "the autostart-off refusal does not say what to do: $(cat "$WORK/noauto")"
+note "autostart off fails closed with the command to run"
+
+printf 'all pool owner checks passed\n'

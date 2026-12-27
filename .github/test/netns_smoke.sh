@@ -229,13 +229,25 @@ stub="$WORK/ws/jcode-stub"
 printf '#!/bin/sh\nprintf %%s "$JCODE_RUNTIME_DIR"\n' > "$stub"
 chmod +x "$stub"
 
-acp_rt="$(JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
+# An acp client pools by default, which means it brings the pool up before it
+# runs: that needs a stub that can actually own a daemon, so this launch gets the
+# lifecycle stub rather than the printing one. The pool it starts is cleaned up
+# with `pool stop` at the end of this section.
+lifecycle="$WORK/ws/jcode-lifecycle"
+cp "$ROOT/.github/test/fixtures/stub-jcode-lifecycle.py" "$lifecycle"
+chmod +x "$lifecycle"
+acp_rt="$(JCODE_SANDBOX_BIN="$lifecycle" jbox acp --x 2>/dev/null)" ||
     fail "an acp launch did not report its runtime dir"
 case "$acp_rt" in
     "$WORK/state/sessions/pool-acp/"*) ;;
     *) fail "acp uses $acp_rt, not the default pool: workers would each start a daemon" ;;
 esac
-note "acp shares the default pool"
+JCODE_SANDBOX_POOL=acp box sh -c 'test -S "$1"' _ "$acp_rt/jcode.sock" ||
+    fail "the client box does not see the pooled daemon socket"
+JCODE_SANDBOX_POOL=acp box sh -c 'touch "$1/probe" 2>/dev/null && exit 1 || exit 0' _ "$acp_rt" ||
+    fail "a pooled client can write into the pool runtime dir"
+note "acp shares the default pool, read-only in the client box"
+JCODE_SANDBOX_POOL=acp box pool stop acp >/dev/null 2>&1 || true
 
 a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
     fail "an opted-out acp launch did not report its runtime dir"
@@ -254,18 +266,5 @@ esac
 [ -n "$a" ] && [ ! -e "$(dirname "$a")" ] ||
     fail "the per-client state $(dirname "$a") was not removed on exit"
 note "per-client state is separate and removed on exit"
-
-# 8. A named pool is shared and kept, so the next worker in the run reuses it.
-p="$(JCODE_SANDBOX_POOL=alpha box sh -c 'printf %s "$JCODE_RUNTIME_DIR"')" ||
-    fail "a pooled launch did not report its runtime dir"
-q="$(JCODE_SANDBOX_POOL=alpha box sh -c 'printf %s "$JCODE_RUNTIME_DIR"')" ||
-    fail "the second pooled launch did not report its runtime dir"
-[ "$p" = "$q" ] || fail "JCODE_SANDBOX_POOL=alpha did not share one state ($p vs $q)"
-case "$p" in
-    "$WORK/state/sessions/pool-alpha/"*) ;;
-    *) fail "pooled state is $p, not under sessions/pool-alpha" ;;
-esac
-[ -d "$(dirname "$p")" ] || fail "pooled state $(dirname "$p") was removed on exit"
-note "pooled state shared and kept"
 
 printf 'all netns smoke checks passed\n'

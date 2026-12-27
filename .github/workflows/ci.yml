@@ -94,6 +94,30 @@ jobs:
             fi
           fi
           bash .github/test/netns_smoke.sh
+      - name: Sandbox pool ownership
+        # The daemon runs tool calls in the namespace it was started in, so it must
+        # not belong to a session. This asserts the owner instead: a detached
+        # keeper, recovery when the daemon or the keeper dies, and a stop that
+        # takes the daemon with it. No jcode and no internet: a stub speaks the
+        # two server subcommands the keeper needs, so it runs everywhere.
+        run: bash .github/test/pool_owner_test.sh
+      - name: jcode pool unit file
+        # The unit is what owns a pool on a machine with systemd. Verify parses it
+        # with the ExecStart path swapped for something that exists, because the
+        # wrapper is only installed by a chezmoi apply.
+        run: |
+          set -euo pipefail
+          sed -e 's|%h/.local/bin/jcode-sandbox|/bin/true|' -e 's|^WorkingDirectory=%h/Dev$|WorkingDirectory=/tmp|' \
+            private_dot_config/systemd/user/jcode-pool@.service > /tmp/jcode-pool@acp.service
+          out="$(systemd-analyze verify /tmp/jcode-pool@acp.service 2>&1)" || {
+            printf '%s\n' "$out" >&2
+            exit 1
+          }
+          printf '%s\n' "$out" | grep -q 'Unknown key' && {
+            printf '%s\n' "$out" >&2
+            exit 1
+          }
+          echo "pool unit: syntax ok"
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and

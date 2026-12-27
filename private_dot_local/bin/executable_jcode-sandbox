@@ -385,15 +385,15 @@ write_launcher() {
             ports="$ports ${DOOR_PORTS[$i]}"
             printf '%s -L tcp://127.0.0.1:%s -F unix:///run/jcode-sandbox/%s.sock >"%s" 2>&1 &\n' \
                 "$GOST_BIN" "${DOOR_PORTS[$i]}" "${DOOR_NAMES[$i]}" \
-                "$RUN/net-box-${DOOR_NAMES[$i]}.log"
+                "/tmp/net-box-${DOOR_NAMES[$i]}.log"
             printf 'pids="$pids $!"\n'
         done
         ports="$ports 3128"
         printf '%s -L tcp://127.0.0.1:3128 -F unix:///run/jcode-sandbox/web.sock >"%s" 2>&1 &\n' \
-            "$GOST_BIN" "$RUN/net-box-web.log"
+            "$GOST_BIN" "/tmp/net-box-web.log"
         printf 'pids="$pids $!"\n'
         printf 'ports="%s"\n' "$ports"
-        printf 'logs="%s"\n' "$RUN/net-box-*.log"
+        printf 'logs="%s"\n' "/tmp/net-box-*.log"
         cat <<'SH'
 # The relays bind asynchronously, so a caller that dials at once can beat them
 # and get connection refused. Wait for the listeners before handing over, and
@@ -428,7 +428,14 @@ while [ "$tries" -lt 200 ]; do
     sleep 0.05
 done
 [ -z "$missing" ] || {
-    echo "jcode-sandbox: in-box relays never listened on:$missing (see $logs)" >&2
+    # The logs are in the box's own /tmp, which disappears with the box, so they
+    # are dumped here instead of being named and lost.
+    echo "jcode-sandbox: in-box relays never listened on:$missing" >&2
+    for f in $logs; do
+        [ -f "$f" ] || continue
+        echo "--- $f" >&2
+        tail -5 "$f" >&2
+    done
     exit 1
 }
 SH
@@ -501,6 +508,14 @@ sandbox() {
     else
         config_args=(--ro-bind "$EMPTY_CONFIG" "$JHOME/config.toml")
     fi
+    local run_bind=(--bind "$RUN" "$RUN")
+    if [ "$POOL_MODE" = 1 ] && [ "$KEEPER_MODE" != 1 ]; then
+        # A pooled client gets the pool's runtime dir read-only. It can connect to
+        # the daemon and it cannot create a socket of its own, so a pool that is
+        # down fails closed instead of quietly handing the daemon to whichever
+        # session noticed first.
+        run_bind=(--ro-bind "$RUN" "$RUN")
+    fi
     bwrap \
         --clearenv \
         "${env_args[@]}" \
@@ -521,7 +536,7 @@ sandbox() {
         "${OPTIONAL_RO[@]}" \
         "${JCODE_RO[@]}" \
         --bind "$JHOME" "$JHOME" \
-        --bind "$RUN" "$RUN" \
+        "${run_bind[@]}" \
         "${config_args[@]}" \
         --bind "$WORKSPACE" "$WORKSPACE" \
         --chdir "$PWD" \
@@ -529,6 +544,128 @@ sandbox() {
         "${net_args[@]}" \
         --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
         -- "$@"
+}
+
+# --- pool ownership --------------------------------------------------------
+# jcode holds run/jcode-daemon.lock for the daemon's lifetime, so a lock that can
+# be taken means no daemon is running. That is the only liveness signal it
+# offers, and it survives a stale socket file left by a crash.
+pool_daemon_up() {
+    [ -f "$RUN/jcode-daemon.lock" ] && [ -S "$RUN/jcode.sock" ] &&
+        ! flock -n "$RUN/jcode-daemon.lock" true 2>/dev/null
+}
+
+pool_owner_up() {
+    local pid
+    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+pool_wait() {
+    local i
+    for i in $(seq 1 75); do
+        pool_daemon_up && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# A freshly spawned keeper needs a moment before it has a pid file of its own, so
+# callers that compare pids have to wait for it rather than read the old one.
+pool_wait_owned() {
+    local i
+    for i in $(seq 1 75); do
+        pool_owner_up && pool_daemon_up && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+pool_ensure() {
+    local fd
+    mkdir -p "$STATE"
+    # Two clients starting at once must not both launch a keeper.
+    exec {fd}>"$STATE/owner.lock" || die "pool: cannot open $STATE/owner.lock"
+    if ! flock -w 20 "$fd"; then
+        exec {fd}>&-
+        die "pool $POOL_NAME: another launch is starting it"
+    fi
+    if pool_owner_up && pool_daemon_up; then
+        exec {fd}>&-
+        return 0
+    fi
+    local spawned=0
+    if ! pool_owner_up; then
+        : >"$STATE/owner.log"
+        # Detached and in its own session: no terminal signal and no parent death
+        # takes the keeper down, which is the point of not letting a session own
+        # the daemon. The keeper writes its own pid once it is up.
+        (
+            cd "$WORKSPACE" || exit 1
+            # The keeper must not inherit the lock it is being started under, or
+            # a killed keeper would leave the pool locked out through its child.
+            exec {fd}>&-
+            JCODE_SANDBOX_POOL_KEEPER=1 setsid "$0" pool run "$POOL_NAME" \
+                </dev/null >>"$STATE/owner.log" 2>&1 &
+        )
+        spawned=1
+    fi
+    exec {fd}>&-
+    if [ "$spawned" = 1 ]; then
+        pool_wait_owned || die "pool $POOL_NAME did not come up; see $STATE/owner.log"
+    else
+        pool_wait || die "pool $POOL_NAME did not come up; see $STATE/owner.log"
+    fi
+    return 0
+}
+
+pool_stop_box() {
+    # bwrap does not reliably die on the group signal, and an orphaned box keeps
+    # the daemon lock, which is what makes a stopped pool look owned. Its command
+    # line carries this pool's state paths, and those are unique per pool, so that
+    # is what identifies it.
+    local p pid sig=$1
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ -r "$p/cmdline" ] || continue
+        local cmd
+        cmd="$(tr '\0' ' ' <"$p/cmdline" 2>/dev/null)" || continue
+        case "$cmd" in *bwrap*) ;; *) continue ;; esac
+        case "$cmd" in *"$STATE"*) ;; *) continue ;; esac
+        kill "-$sig" "$pid" 2>/dev/null || kill "$sig" "$pid" 2>/dev/null || true
+    done
+}
+
+pool_stop() {
+    local pid i
+    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        # The keeper is a session leader, and the box it started is a child of a
+        # subshell of it, so the group is what has to go: killing only the keeper
+        # leaves bwrap holding the daemon lock as an orphan.
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        for i in $(seq 1 50); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$STATE/owner.pid"
+    # The keeper stops the daemon on TERM; this is the check that it did, and it
+    # is what `pool status` will report afterwards.
+    for i in $(seq 1 10); do
+        pool_daemon_up || return 0
+        sleep 0.2
+    done
+    pool_stop_box TERM
+    for i in $(seq 1 25); do
+        pool_daemon_up || return 0
+        sleep 0.2
+    done
+    pool_stop_box KILL
+    sleep 1
+    pool_daemon_up && warn "pool $POOL_NAME: the daemon is still holding $RUN/jcode-daemon.lock"
+    return 0
 }
 
 prune_sessions() {
@@ -654,10 +791,97 @@ if [ ! -t 0 ]; then
     trap 'on_signal 130' INT
 fi
 
+# `pool start|stop|status|run [name]` owns the daemon for a pool, before any
+# state is settled so the name reaches settle_state through JCODE_SANDBOX_POOL.
+POOL_CMD=""
+POOL_NAME=""
+if [ "${1:-}" = "pool" ]; then
+    shift
+    POOL_CMD="${1:-status}"
+    [ "$#" -gt 0 ] && shift
+    POOL_NAME="${1:-${JCODE_SANDBOX_POOL:-acp}}"
+    case "$POOL_CMD" in
+        start|stop|status|run) ;;
+        *) die "pool: expected start, stop, status or run, got '$POOL_CMD'" ;;
+    esac
+    case "$POOL_NAME" in
+        ''|none|*[!A-Za-z0-9_-]*)
+            die "pool: name '$POOL_NAME' must be letters, digits, '-' or '_'" ;;
+    esac
+    JCODE_SANDBOX_POOL="$POOL_NAME"
+    export JCODE_SANDBOX_POOL
+fi
+
 # Which state this invocation uses: shared for an interactive session, its own
 # for an ACP client, or a pool when one was named. Before --status so that the
 # mode is visible, and before anything is created so a failure leaves nothing.
 settle_state "${1:-}"
+
+# Pool ownership. The daemon executes tool calls in the namespace it was started
+# in, so it must not belong to a session: whichever session starts it ends
+# eventually and takes every other client's daemon with it, and the client that
+# notices first silently becomes the new owner in its own box. A keeper in a
+# detached box holds it instead, and a pooled client maps the pool's runtime
+# directory read-only, so a client can connect but can never create a socket of
+# its own.
+POOL_MODE=0
+case "$SESSION_KEY" in pool-*) POOL_MODE=1 ;; esac
+# A client reaches the pool through JCODE_SANDBOX_POOL, not the subcommand, so the
+# name has to come back out of the state key for messages and status.
+if [ "$POOL_MODE" = 1 ] && [ -z "$POOL_NAME" ]; then
+    POOL_NAME="${SESSION_KEY#pool-}"
+fi
+KEEPER_MODE="${JCODE_SANDBOX_POOL_KEEPER:-0}"
+
+if [ -n "$POOL_CMD" ]; then
+    case "$POOL_CMD" in
+        status)
+            printf 'pool: %s\nstate: %s\nkeeper: %s\ndaemon: %s\nsocket: %s\n' \
+                "$POOL_NAME" "$STATE" \
+                "$(pool_owner_up && echo running || echo stopped)" \
+                "$(pool_daemon_up && echo running || echo stopped)" \
+                "$RUN/jcode.sock"
+            exit 0 ;;
+        stop)
+            pool_stop
+            printf 'pool %s: keeper stopped\n' "$POOL_NAME"
+            exit 0 ;;
+        start)
+            cd "$WORKSPACE" || die "could not enter $WORKSPACE"
+            prepare_rundir
+            prepare_state
+            pool_ensure
+            printf 'pool %s: daemon up at %s (keeper %s)\n' \
+                "$POOL_NAME" "$RUN/jcode.sock" "$(cat "$STATE/owner.pid")"
+            exit 0 ;;
+        run)
+            # The keeper in the foreground, so systemd (or setsid) supervises it.
+            KEEPER_MODE=1
+            EXEC_MODE=1
+            set -- /bin/sh -c '
+                # TERM has to stop the daemon too: in shared mode nothing else
+                # takes it down, and an orphaned daemon would keep the pool
+                # answering after `pool stop`, so the next launch would think it
+                # is still owned.
+                trap '\''"$0" --no-update server stop >/dev/null 2>&1; exit 0'\'' TERM INT
+                while :; do
+                    "$0" --no-update server start >/dev/null 2>&1 || true
+                    waited=0
+                    until [ -f "$JCODE_RUNTIME_DIR/jcode-daemon.lock" ] &&
+                          ! flock -n "$JCODE_RUNTIME_DIR/jcode-daemon.lock" true 2>/dev/null; do
+                        sleep 0.2
+                        waited=$((waited + 1))
+                        [ "$waited" -ge 50 ] && break
+                    done
+                    while [ -f "$JCODE_RUNTIME_DIR/jcode-daemon.lock" ] &&
+                          ! flock -n "$JCODE_RUNTIME_DIR/jcode-daemon.lock" true 2>/dev/null; do
+                        sleep 1
+                    done
+                    sleep 1
+                done' "$JCODE_BIN"
+            ;;
+    esac
+fi
 
 if [ "${1:-}" = "--status" ]; then
     prepare_rundir
@@ -669,6 +893,11 @@ if [ "${1:-}" = "--status" ]; then
         pool-*) printf 'state scope: %s (pooled, kept)\n' "$SESSION_KEY" ;;
         *) printf 'state scope: %s (per client, removed on exit)\n' "$SESSION_KEY" ;;
     esac
+    if [ "$POOL_MODE" = 1 ]; then
+        printf 'pool keeper: %s\ndaemon: %s\n' \
+            "$(pool_owner_up && echo running || echo stopped)" \
+            "$(pool_daemon_up && echo running || echo stopped)"
+    fi
     if [ "$NETWORK" = "isolated" ]; then
         printf 'relay: %s\nallowlist: %s\n' "$GOST_BIN" "$ALLOWLIST"
         if [ -n "$DOORS" ]; then
@@ -691,7 +920,7 @@ fi
 # relays are the parts no unit test can reach, so this is how they get asserted
 # from outside (CI's netns smoke test) and how to answer "is it the sandbox or
 # the tool" without starting an agent.
-EXEC_MODE=""
+EXEC_MODE="${EXEC_MODE:-}"
 if [ "${1:-}" = "--exec" ]; then
     EXEC_MODE=1
     shift
@@ -707,6 +936,23 @@ esac
 
 prepare_rundir
 prepare_state
+
+# The keeper records its own pid, so `pool status` and `pool stop` address the
+# process that is actually holding the box rather than a launcher that exited.
+if [ "$KEEPER_MODE" = 1 ]; then
+    printf '%s\n' "$$" > "$STATE/owner.pid"
+fi
+
+# A pooled client needs the daemon up before it maps the pool's runtime dir, and
+# starting it is idempotent: the keeper is only launched when nothing holds it.
+if [ "$POOL_MODE" = 1 ] && [ "$KEEPER_MODE" != 1 ]; then
+    if [ "${JCODE_SANDBOX_POOL_AUTOSTART:-1}" = 0 ]; then
+        pool_daemon_up ||
+            die "pool $POOL_NAME is not running; start it with: jcode-sandbox pool start $POOL_NAME"
+    else
+        pool_ensure
+    fi
+fi
 if [ "$NETWORK" = "isolated" ]; then
     if [ ! -r "$ALLOWLIST" ]; then
         warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
