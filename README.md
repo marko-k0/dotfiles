@@ -630,10 +630,12 @@ must stay host-scoped (`credential.https://github.com.helper`) instead of a glob
 `credential.helper`, which would hand the token to whatever host a repo names. This
 grant is a stopgap, not the design. agentgateway already runs here for MCP and can
 inject an `Authorization` header from a file it holds, so the plan is to put it in
-front of git and the GitHub API too. A sandboxed `git` or `gh` would then carry a
-placeholder, and the repo allow-list would be routes in its config rather than a
-scope on the token. That is blocked on its credential wiring, so the read-only mount
-stays until then.
+front of git and the GitHub API too. It is a reverse proxy with static routes and
+no forward-proxy mode, so it cannot be the sandbox's egress door and will not see
+traffic by itself: a sandboxed `git` or `gh` would be pointed at it (`url.insteadOf`,
+a `GH_HOST`-style base URL) and carry a placeholder instead of a token, with the
+repo allow-list as routes in its config rather than a scope on the token. That is
+blocked on its credential wiring, so the read-only mount stays until then.
 
 `cwd` is read-only by default, which is why the workspace is listed explicitly,
 and dotfiles below a granted root are masked unless named in `cwd_allow_hidden`,
@@ -838,8 +840,13 @@ thread parked in `recv` for as long as the far side stays quiet.
 What a session loses, even with `*`: anything that is not HTTPS on port 443
 (plain `http://` mirrors, `git://`, ssh remotes), and any client that ignores
 `HTTPS_PROXY` and opens its own sockets, since the namespace has no route of its
-own. `git clone` over https, `gh` and registry installs do work through the
-door. `JCODE_SANDBOX_NETWORK=shared` puts the box back in the host namespace for
+own. The door carries TCP on 443 and nothing else, so HTTP/3, WebTransport and
+UDP protocols cannot reach the network at all and their clients have to fall
+back to `h2` or `h1` over TCP; the proxy's own control plane is HTTP/1.1
+`CONNECT` because that is the one thing every client agrees on for a proxy, and
+the tunnel payload is untouched. `git clone` over https, `gh` and registry
+installs do work through the door. `JCODE_SANDBOX_NETWORK=shared` puts the box
+back in the host namespace for
 the case "is the sandbox or the network in the way"; it is a debugging switch,
 not a mode to live in.
 
