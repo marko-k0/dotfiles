@@ -58,42 +58,45 @@ jobs:
         # this needs no network and stays deterministic.
         run: |
           python3 .github/test/egress_proxy_test.py
-      - name: Sandbox network namespace
-        # That test covers the proxy's policy. This one covers the wiring around
-        # it: --unshare-net, the per-door relays, the socket bindings, and that
-        # the box has no route of its own. It calls the wrapper's --exec hook, so
-        # it needs no jcode and no mise tools. Skips with exit 0 when the runner
-        # cannot nest namespaces, so it cannot fail on infrastructure the sandbox
-        # does not control.
+      - name: Install the box (ai-jail) and its runtime
+        # Both sandbox tests below need the real box: one asserts what the
+        # network looks like inside it, the other that a pool survives without a
+        # session. The version is read from the tool manifest so it cannot drift
+        # from what chezmoi installs, and the tarball is checked against the
+        # release's own `.sha256` before it is used.
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y bubblewrap
-          # The relays need gost and the lint job installs no mise tools. The
-          # version is read from the tool manifest so it cannot drift from what
-          # chezmoi installs, and the tarball is checked against the release's
-          # own SHA256SUMS. Any failure leaves the test to skip (it prints why)
-          # rather than failing on a download.
-          version="$(sed -n '/"http:gost":/,/version:/p' .chezmoidata/software.yaml |
+          version="$(sed -n '/"http:ai-jail":/,/version:/p' .chezmoidata/software.yaml |
             sed -n 's/.*version: *"\([^"]*\)".*/\1/p' | head -1)"
+          [ -n "$version" ] || { echo "ERROR: no ai-jail version in software.yaml" >&2; exit 1; }
           case "$(uname -m)" in
-            x86_64) arch=amd64 ;;
-            aarch64 | arm64) arch=arm64 ;;
-            *) arch="" ;;
+            x86_64) arch=x86_64 ;;
+            aarch64 | arm64) arch=aarch64 ;;
+            *) echo "ERROR: no ai-jail build for $(uname -m)" >&2; exit 1 ;;
           esac
-          if [ -n "$version" ] && [ -n "$arch" ]; then
-            base="https://github.com/go-gost/gost/releases/download/v${version}"
-            tarball="gost_${version}_linux_${arch}.tar.gz"
-            if curl -fsSL --max-time 90 -o /tmp/gost.tgz "$base/$tarball" &&
-              curl -fsSL --max-time 60 -o /tmp/gost.sums "$base/checksums.txt"; then
-              if (cd /tmp && grep " $tarball\$" gost.sums |
-                    sed "s|$tarball|gost.tgz|" | sha256sum -c --quiet -) &&
-                tar -xzf /tmp/gost.tgz -C /tmp gost; then
-                export JCODE_SANDBOX_GOST=/tmp/gost
-              fi
-            fi
-          fi
-          bash .github/test/netns_smoke.sh
+          asset="ai-jail-linux-${arch}.tar.gz"
+          base="https://github.com/akitaonrails/ai-jail/releases/download/v${version}"
+          curl -fsSL --max-time 90 -o /tmp/ai-jail.tgz "$base/$asset"
+          curl -fsSL --max-time 60 -o /tmp/ai-jail.sha256 "$base/$asset.sha256"
+          expected="$(cut -d' ' -f1 /tmp/ai-jail.sha256)"
+          actual="$(sha256sum /tmp/ai-jail.tgz | cut -d' ' -f1)"
+          [ "$expected" = "$actual" ] || {
+            echo "ERROR: ai-jail checksum mismatch: expected $expected got $actual" >&2
+            exit 1
+          }
+          tar -xzf /tmp/ai-jail.tgz -C /tmp ai-jail
+          sudo install -m 0755 /tmp/ai-jail /usr/local/bin/ai-jail
+          ai-jail -V
+      - name: Sandbox network namespace
+        # That test covers the proxy's policy. This one covers the wiring around
+        # it: the network namespace ai-jail makes, the ports it forwards into
+        # it, where the proxy listens, and that the box has no route of its own.
+        # It calls the wrapper's --exec hook, so it needs no jcode. Skips with
+        # exit 0 when the runner cannot nest namespaces, so it cannot fail on
+        # infrastructure the sandbox does not control.
+        run: bash .github/test/netns_smoke.sh
       - name: Sandbox pool ownership
         # The daemon runs tool calls in the namespace it was started in, so it must
         # not belong to a session. This asserts the owner instead: a detached

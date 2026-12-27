@@ -447,9 +447,10 @@ with `OMNIGENT_LOCAL_SINGLE_USER`, which answers every request as the reserved
 was taken inside a `jcode-sandbox` box while that sandbox still shared the host
 network namespace: `GET /v1/hosts` answered `200` and
 `GET /v1/hosts/<id>/filesystem/etc` listed the host's `/etc`, and none of that
-is covered by the bwrap policy. The jcode sandbox now has a namespace of its own
-with two doors, so host loopback is no longer among the things it can reach and
-that particular path is closed. It was never the whole exposure: `tailscale
+is covered by the sandbox policy. The jcode sandbox now has a namespace of its
+own with one door per forwarded port, so host loopback is no longer among the
+things it can reach and that particular path is closed. It was never the whole
+exposure: `tailscale
 serve` proxies the port, so any device on the tailnet gets the same access
 without a browser (verified from another node: `200`, `/etc` listed), and a
 harness confined by omnigent rather than by `jcode-sandbox` does not get that
@@ -564,7 +565,7 @@ an `acp:` entry is hardcoded to `none`, and `inference.harnesses` has no
 `os_env` field. Two boundaries exist here, one per kind of harness.
 
 **ACP (jcode).** The `acp:` block in the managed `config.yaml` launches
-`jcode-sandbox acp --provider-profile litellm`, so the bwrap policy this repo
+`jcode-sandbox acp --provider-profile litellm`, so the ai-jail policy this repo
 already maintains contains the whole jcode process tree and the workspace stays
 the only writable place. A session must have its workspace under `~/Dev`
 (`JCODE_SANDBOX_WORKSPACE` moves that root), because the wrapper refuses to
@@ -686,8 +687,12 @@ sudo bash .chezmoiscripts/run_onchange_36_userns_sandbox.sh
 
 ### Running jcode inside the sandbox
 
-`~/.local/bin/jcode-sandbox` wraps jcode in `bwrap` so the tools it runs see a
-small, explicit filesystem instead of the whole home directory.
+`~/.local/bin/jcode-sandbox` runs jcode inside an [ai-jail](https://github.com/akitaonrails/ai-jail)
+box, so the tools it runs see a small, explicit filesystem instead of the whole
+home directory. ai-jail owns the box itself: the namespaces, the tmpfs `$HOME`,
+the host loopback ports it forwards into them, and Landlock, seccomp and rlimits
+around the command. The wrapper owns what ai-jail does not: jcode's state, and
+the one thing that is allowed to leave the box.
 
 The wrapper covers the whole process tree, not just the CLI. jcode runs tools in
 whichever process owns the agent: `jcode run` builds an in-process agent, an
@@ -711,18 +716,22 @@ JCODE_HOST=1 jcode ...            # host: dotfiles, systemd, package work
 JCODE_HOST=1 jcode update         # updates only work outside the sandbox
 ```
 
-Mount list, which is the whole policy:
+The policy is the flags the wrapper passes to ai-jail, which is why it does not
+depend on `~/.config/ai-jail/config.toml` having been applied:
+`--private-home --no-agent-state --no-toolchains --no-mise` for the home,
+`--no-network` plus one `--forward-port` per door for the network, and one
+`--map` or `--rw-map` per path.
 
 | Path | Mode | Why |
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
-| `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`); the per-session socket directory is `$XDG_RUNTIME_DIR/jcode-sandbox`, or `$TMPDIR/jcode-sandbox-<uid>` on a host that has neither |
+| `~/.local/state/jcode-sandbox` | rw | its own sessions and socket (`JCODE_HOME`, `JCODE_RUNTIME_DIR`); a pooled client gets the runtime directory read-only |
 | `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
 | `~/.config/gh` (if present) | ro | `gh` and `git` over https authenticate as the host user |
-| `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
+| `~/.jcode/config.toml` (if present) | copy | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
-| `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
-| `/run/jcode-sandbox/*.sock`, one per door | ro | the network it is allowed to have, see below |
+| `/usr`, `/etc`, `/opt`, `/sys`, `/dev`, `/proc` | ro | the base system ai-jail gives every box |
+| forwarded ports | | the network it is allowed to have, see below |
 
 The gh mount is the token decision, made visible: the box can read the host's
 `hosts.yml`, so `gh pr list` and `git ls-remote https://…` work with the host's
@@ -733,23 +742,26 @@ the login instead of treating the sandbox as a boundary. A host that keeps the
 token in a keyring and not in `hosts.yml` gets a `gh` that is installed and
 unauthenticated, which looks like a bug and is not.
 
-Everything else in `$HOME` is an empty tmpfs: it costs nothing for the real
-`$HOME` (it holds no copy), only for what a tool writes into it, which is why it
-is capped at 512 MiB (`JCODE_SANDBOX_HOME_SIZE`, iec units) and why the language
-caches live on disk. There is no `~/.ssh`, no `~/.config/jcode` provider env
-files, no `~/.jcode` history or account pool, no `~/.omnigent` and no fish
-secrets. The environment is cleared too, so a key exported in your shell does
-not travel inside; name what a tool needs in `JCODE_SANDBOX_ENV_PASSTHROUGH`.
+Everything else in `$HOME` is an empty tmpfs. There is no `~/.ssh`, no
+`~/.config/jcode` provider env files, no `~/.jcode` history or account pool, no
+`~/.omnigent` and no fish secrets. The environment is cleared too: only the names
+the wrapper sets and the ones listed in `JCODE_SANDBOX_ENV_PASSTHROUGH` exist
+inside, so a key exported in your shell does not travel in.
+
+Two details of that are worth naming. The providers file is a **copy** rather
+than a read-only mount: a read-only map inside a directory the same launch maps
+writable makes ai-jail drop the writable one ("ignoring rw-map that overlaps a
+read-only map destination"), and that directory is where the daemon keeps its
+socket. The copy is refreshed on every launch, so the box has the host's file as
+of the moment the session starts, and the session may edit its own copy without
+touching the host's. And the tmpfs `$HOME` has no size flag in ai-jail, so a
+runaway write there is bounded by half of RAM (bwrap's default) rather than by a
+number this repo chooses; language caches go to `$CACHE` on disk for that reason.
 The cache is bound from `~/.cache/jcode-sandbox`, deliberately outside the
-sandbox-writable state directory: anything under `$STATE` can be replaced by a
-session, and a symlink left at a bind source would make the next launch mount
-whatever it points at. Nothing under `$STATE` is used as a bind source at all:
-the launcher script and the empty stand-in for a host without a `config.toml`
-are written to a helper directory next to the run directory, which the sandbox
-never sees, and the launcher is mounted read-only. The wrapper additionally
-refuses symlinks at every bind source, so a swapped path stops startup instead
-of exposing the real `$HOME`. The cwd must be under the workspace, so a session
-cannot be started in a directory the sandbox does not mount.
+state directory: anything under the state can be replaced by a session, so the
+wrapper refuses symlinks at every path it maps and a swapped path stops startup
+instead of exposing the real `$HOME`. The cwd must be under the workspace, so a
+session cannot start in a directory the box does not have.
 
 With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
 ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
@@ -758,19 +770,17 @@ workers on `linux_bwrap` and fails closed when it cannot, so an agent bundle wit
 
 What this does not do: it shares the host kernel, so it is not a boundary against
 a kernel exploit. It also dies on a Ctrl-C: the terminal delivers `SIGINT` to
-the whole foreground group, and `bwrap` itself terminates on it, so an
-interrupted box is gone rather than returned to the prompt (measured: a payload
-that ignores `SIGINT` still loses its box, with no wrapper traps involved). The
-wrapper deliberately does not trap `INT` in a terminal, because that would only
-add its own teardown on top. The network is a namespace of its own, covered next.
+the whole foreground group and the box terminates on it, so an interrupted
+session is gone rather than returned to the prompt. The wrapper deliberately does
+not trap `INT` in a terminal, because that would only add its own teardown on top.
+The network is a namespace of its own, covered next.
 
 ### The network inside the sandbox
 
 The sandbox has no address, no route and no resolver. What it has instead is one
-relayed unix socket per door, each mounted individually, and a `gost` process in
-the box that turns each socket back into the loopback port the tool expects.
-Nothing else on the host loopback is reachable, and there is no way to reach a
-name at all except through the one door that is a proxy.
+forwarded port per door: ai-jail relays the named host loopback ports into the
+namespace, and nothing else on the host loopback is reachable. There is no way to
+reach a name at all except through the one door that is a proxy.
 
 ```mermaid
 flowchart LR
@@ -778,15 +788,11 @@ flowchart LR
     J["jcode client"]
     T["tools run here"]
     D["jcode daemon<br/>JCODE_HOME, JCODE_RUNTIME_DIR"]
-    S1["gost :4000"]
-    S2["gost :3128"]
   end
 
   subgraph HS["host netns"]
-    K1["llm.sock"]
-    K3["web.sock"]
     L["litellm :4000"]
-    P["egress proxy<br/>host allowlist<br/>address guard, 443 only"]
+    P["egress proxy<br/>on a kernel-chosen port<br/>allowlist, address guard, 443 only"]
     HD["host daemon socket<br/>$XDG_RUNTIME_DIR"]
     OM["omnigent :6767"]
     OT["rest of loopback"]
@@ -795,8 +801,8 @@ flowchart LR
 
   J <-->|"unix socket"| D
   D --> T
-  D -->|"model calls"| S1 --> K1 --> L
-  D -->|"web tools via HTTPS_PROXY"| S2 --> K3 --> P -->|"allowlisted hosts"| NET
+  D -->|"model calls, forwarded :4000"| L
+  D -->|"web tools via HTTPS_PROXY"| P -->|"allowlisted hosts"| NET
   L --> NET
   J -.->|"closed"| HD
   J -.->|"closed"| OM
@@ -807,17 +813,17 @@ flowchart LR
 | Door | What it is |
 |---|---|
 | `127.0.0.1:4000` | the model gateway, always on, so the agent can still think |
-| `127.0.0.1:3128` | `jcode-sandbox-egress`: CONNECT only, port 443 only, host allowlist, and the name is resolved on the host with the answer checked before connecting |
-| `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port. The name is a name (`A-Za-z0-9_-`, not `llm` or `web`), the port is 1-65535 and neither may repeat nor take 4000 or 3128, because both end up in a socket path and in the launcher script |
+| `127.0.0.1:<chosen>` | `jcode-sandbox-egress`, bound to a port the kernel picks (so concurrent sessions cannot collide) and handed to the session as `HTTPS_PROXY`: CONNECT only, port 443 only, host allowlist, and the name is resolved on the host with the answer checked before connecting. `--status` prints the port it got. |
+| `JCODE_SANDBOX_DOORS` | extra doors as `name=port`, e.g. `api=8095` for a keyed API gateway: it keeps the credentials, the sandbox gets the port. The name is a name (`A-Za-z0-9_-`, not `llm`), the port is 1-65535 and neither may repeat |
 
 The daemon is not a door, because it is inside: the whole process tree goes in,
 so a sandboxed `jcode` talks to a daemon in a sandbox rather than the one running
 on the host. `JCODE_HOME` and `JCODE_RUNTIME_DIR` point into the session's own
-state, the host's `$XDG_RUNTIME_DIR` is not mounted (`/run` is a tmpfs), and the
+state, the host's `$XDG_RUNTIME_DIR` is not mapped (`/run` is a tmpfs), and the
 token and history state in `~/.jcode` is not there. That transport is a path
-socket, which is not namespace-scoped, so `--unshare-net` leaves it working; an
-abstract socket would have been, and the smoke test is what would notice that
-change.
+socket, which is not namespace-scoped, so the network namespace leaves it
+working; an abstract socket would not be, and the smoke test is what would notice
+that change.
 
 It is one daemon per box, and which box is decided by the invocation. An
 interactive launch keeps the shared state directory, so `--resume` and history
@@ -827,7 +833,7 @@ worker and `JCODE_SANDBOX_POOL=<name>` picks a different pool. A daemon executes
 tool calls in the process tree and namespace it was started in, so a pool means
 one box for tool calls, with that box's workspace, allowlist and doors; a caller
 that wants a box per client sets `JCODE_SANDBOX_POOL=none`, which gives
-`sessions/session-<time>-<pid>` removed on exit. The box binds `JCODE_HOME` and
+`sessions/session-<time>-<pid>` removed on exit. The box maps `JCODE_HOME` and
 `JCODE_RUNTIME_DIR` rather than the parent, so one session cannot see another
 session's state, and a launch killed outright is pruned by the next one (the
 daemon holds `run/jcode-daemon.lock` for its lifetime, so a lock that can be
@@ -841,7 +847,7 @@ read-only: it can connect, and it cannot create a socket, so a pool that is down
 fails closed with the command to start it instead of quietly making this session
 the owner. `jcode-sandbox pool status <name>` says whether the keeper and the
 daemon are up, and `pool stop <name>` takes both down, including the box, because
-a group signal alone does not reliably kill bwrap.
+a group signal alone does not reliably kill it.
 
 On a machine with systemd, `jcode-pool@<name>.service` is the same keeper under a
 supervisor that restarts it (`Restart=always`, `KillMode=control-group`), owned by
@@ -861,15 +867,14 @@ The internet is therefore not "on" or "off": it is the list in
 `~/.config/jcode-sandbox/allowlist` (exact hosts, or `.example.com` for
 subdomains, or a bare `*` for any public host or address). It ships as a bare
 `*`, because a policy that has to be edited before a session can open a link
-costs more than it saves, and an empty or missing list still refuses
-everything. The address check is what makes the door worth having at all: a name that
+costs more than it saves, and an empty or missing list still refuses everything.
+The address check is what makes the door worth having at all: a name that
 resolves to `127.0.0.1`, RFC1918, link-local, CGNAT or IPv6 ULA is refused, and
 so is any address in an IPv6 prefix that carries an IPv4 one - NAT64's
 `64:ff9b::/96` and `64:ff9b:1::/48`, and 6to4's `2002::/16` - which is checked
 explicitly rather than left to the standard library, whose classification of
-those prefixes has changed between releases. So
-an allowlisted name cannot be used to reach the loopback services the namespace
-just closed. That holds for
+those prefixes has changed between releases. So an allowlisted name cannot be
+used to reach the loopback services the namespace just closed. That holds for
 `*` too: it means the public internet, not everything, because the door is still
 CONNECT-only on port 443 and every answer is still checked, whether the target
 was named or written as a literal in either address family. Every decision goes
@@ -877,10 +882,10 @@ to `~/.local/state/jcode-sandbox-logs/net-egress.log` (`JCODE_SANDBOX_LOGDIR`
 moves the directory): an `allow` line when a tunnel is established (session,
 host, address) and a `close` line when it ends (bytes each way, duration), so
 the decision is on disk before the traffic rather than after it. Fields are
-escaped, so a host cannot forge a second line. Those logs
-sit outside `~/.local/state/jcode-sandbox` on purpose: the state directory is
-writable inside the sandbox, so a log the host appends to must not be something a
-session can replace with a symlink.
+escaped, so a host cannot forge a second line. Those logs sit outside
+`~/.local/state/jcode-sandbox` on purpose: the state directory is writable inside
+the sandbox, so a log the host appends to must not be something a session can
+replace with a symlink.
 
 The door speaks just enough HTTP to refuse: a request head that runs past 64
 lines or 16 KiB is answered with `431` instead of being forwarded, bytes a
@@ -899,21 +904,28 @@ back to `h2` or `h1` over TCP; the proxy's own control plane is HTTP/1.1
 `CONNECT` because that is the one thing every client agrees on for a proxy, and
 the tunnel payload is untouched. `git clone` over https, `gh` and registry
 installs do work through the door. `JCODE_SANDBOX_NETWORK=shared` puts the box
-back in the host namespace for
-the case "is the sandbox or the network in the way"; it is a debugging switch,
-not a mode to live in.
+back in the host namespace for the case "is the sandbox or the network in the
+way"; it is a debugging switch, not a mode to live in.
 
 `jcode-sandbox --exec CMD ...` runs one command inside the box instead of jcode,
 which is how the isolation is looked at from outside rather than trusted. The
-two tests are two halves of that: `.github/test/egress_proxy_test.py` covers
-every refusal the proxy makes before it dials, and
-`.github/test/netns_smoke.sh` covers the wiring around it - `--unshare-net`, the
-relays, the sockets that get mounted, a box with no route, an allowlisted host
-carried through the door and a refusal that lands in the audit log. Both run in
-CI; the smoke test skips with exit 0 and a printed reason when the host cannot
-nest a namespace, because a runner without one is not a bug in the sandbox, and
-on a machine that can, the same command is the quickest way to check a change
-to the network policy.
+three tests are that, split up: `.github/test/egress_proxy_test.py` covers every
+refusal the proxy makes before it dials, over both listener forms; and
+`.github/test/netns_smoke.sh` covers the wiring around it - a box with no route
+and no interface but `lo`, an allowlisted host carried through the door, a
+refusal that lands in the audit log, a host loopback service that was never
+forwarded staying unreachable, and the state scopes. `.github/test/pool_owner_test.sh`
+covers the owner. All three run in CI against the real box; the smoke test skips
+with exit 0 and a printed reason when the host cannot nest a namespace, because a
+runner without one is not a bug in the sandbox, and on a machine that can, the
+same command is the quickest way to check a change to the network policy.
+
+Two measured things about the box shape the wrapper, and both are worth knowing
+before changing it. ai-jail's `--lockdown` silently drops `--env` and every
+`--map` (the launch succeeds and the mounts are simply absent), so the wrapper
+uses the explicit flags instead of that switch. And its seccomp filter refuses
+the netlink socket, so `ip route` and `hostname -I` do not work inside the box:
+the smoke test reads `/proc/net/route` and `/proc/net/dev` instead.
 
 jcode is pinned in `software.yaml` like every other tool, but through the
 `http` backend: the release ships a launcher named `jcode-<os>-<arch>` plus a
@@ -921,7 +933,8 @@ large `.bin`, and mise's `github` backend makes shims from archive member names,
 so it can never produce a `jcode` command. `rename_exe = "jcode"` renames the
 launcher (it finds its `.bin` through its own resolved path), `filter_bins` keeps
 that one shim, and `checksum_url` points at the release's `SHA256SUMS` so
-`./lock.sh` records a digest per platform.
+`./lock.sh` records a digest per platform. ai-jail is pinned the same way, with
+its release's own `.sha256`.
 
 ## The local gateway profile
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Egress door for jcode-sandbox: a CONNECT-only proxy on a unix socket.
+"""Egress door for jcode-sandbox: a CONNECT-only proxy on a loopback port.
 
 The sandbox has no network of its own, so the internet reaches it as one
-relayed port (see jcode-sandbox). This process is the policy for that port:
+forwarded port (see jcode-sandbox). This process is the policy for that port:
 
   - CONNECT only, port 443 only, so nothing but TLS to a named host gets out
   - the host must appear in the allowlist, matched exactly, or as a subdomain
@@ -17,6 +17,11 @@ relayed port (see jcode-sandbox). This process is the policy for that port:
     byte counts, so a door that was used can be read back afterwards
 
 An empty or missing allowlist denies everything: this fails closed.
+
+The listener is a loopback port by default because the box can only be given
+ports: ai-jail forwards host loopback ports into the namespace, and nothing else
+crosses. `--socket` still exists for a caller that can mount a path, which is
+how the unit tests drive the policy without claiming a port.
 """
 import argparse
 import ipaddress
@@ -357,6 +362,11 @@ class Handler(socketserver.BaseRequestHandler):
                                 int((time.time() - started) * 1000)])
 
 
+class TcpServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
@@ -365,9 +375,41 @@ class Server(socketserver.ThreadingUnixStreamServer):
         return request, ("unix",)
 
 
+def bind_listener(args):
+    """The listener this run was asked for: a loopback port, or a path socket."""
+    if args.listen is None:
+        if os.path.exists(args.socket):
+            os.unlink(args.socket)
+        srv = Server(args.socket, Handler)
+        os.chmod(args.socket, 0o600)
+        return srv, args.socket
+    host, _, port = args.listen.rpartition(":")
+    if not port.isdigit() or not host:
+        sys.exit(f"jcode-sandbox-egress: --listen wants ADDR:PORT, got {args.listen!r}")
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        sys.exit(f"jcode-sandbox-egress: --listen wants a literal loopback address, got {host!r}")
+    if not address.is_loopback:
+        # The port is a door into a namespace with no route. On anything but
+        # loopback it would be a proxy any host on the network could use.
+        sys.exit(f"jcode-sandbox-egress: --listen {address} is not loopback")
+    srv = TcpServer((str(address), int(port)), Handler)
+    # Port 0 is how the caller asks the kernel to choose, so the real port has
+    # to be reported back: it is what the sandbox is told to dial.
+    bound = srv.server_address
+    shown = f"[{bound[0]}]" if ":" in bound[0] else bound[0]
+    return srv, f"{shown}:{bound[1]}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--socket", required=True)
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--socket", metavar="PATH",
+                       help="Listen on a unix socket at PATH.")
+    where.add_argument("--listen", metavar="ADDR:PORT",
+                       help="Listen on a loopback ADDR:PORT; PORT may be 0 to let "
+                            "the kernel choose, and the chosen port is printed.")
     parser.add_argument("--allowlist", required=True)
     parser.add_argument("--log", required=True)
     parser.add_argument("--session", default="-")
@@ -382,16 +424,13 @@ def main():
     args = parser.parse_args()
 
     exact, suffix, allow_all = load_allowlist(args.allowlist)
-    if os.path.exists(args.socket):
-        os.unlink(args.socket)
-    srv = Server(args.socket, Handler)
-    os.chmod(args.socket, 0o600)
+    srv, where_bound = bind_listener(args)
     srv.exact, srv.suffix, srv.allow_all = exact, suffix, allow_all
     srv.log_path, srv.session = args.log, args.session
     srv.allowed_ports = set(args.allow_port or [443])
     srv.allow_private = bool(args.allow_private_destinations)
     srv.connect_timeout = max(0.1, float(args.connect_timeout))
-    print(f"egress proxy on {args.socket}: "
+    print(f"egress proxy on {where_bound}: "
           f"{'any host' if allow_all else f'{len(exact)} exact hosts, {len(suffix)} suffix entries'}",
           file=sys.stderr, flush=True)
     log_line(args.log, [args.session, "start", f"exact={len(exact)}",

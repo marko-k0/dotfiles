@@ -6,6 +6,11 @@ resolver), and one live tunnel over loopback proves that bytes cross and that a
 quiet transfer is not cut by the connect deadline. Nothing here reaches the
 internet: the tunnel case dials a listener this script just opened, which is why
 the proxy is started with `--allow-private-destinations`.
+
+The listener itself is checked twice: a unix socket, which is how these checks
+drive it, and a loopback port chosen by the kernel, which is the form the sandbox
+uses (ai-jail forwards host loopback ports into the namespace and nothing else,
+so a path socket cannot cross).
 """
 import importlib.util
 import ipaddress
@@ -579,12 +584,52 @@ def check_high_fd(proxy):
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
+def check_listener(work):
+    """The port form: the kernel picks, the port is reported, policy is the same."""
+    allow = os.path.join(work, "allowlist-listen")
+    with open(allow, "w", encoding="utf-8") as fh:
+        fh.write("example.com\n")
+    log = os.path.join(work, "egress-listen.log")
+    proc = subprocess.Popen(
+        [sys.executable, PROXY, "--listen", "127.0.0.1:0", "--allowlist", allow,
+         "--log", log, "--session", "listen"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        line = proc.stderr.readline().decode("latin-1").strip()
+        check("a port listener reports the port it bound",
+              line.startswith("egress proxy on 127.0.0.1:"), line)
+        port = int(line.split()[3].rstrip(":").rsplit(":", 1)[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            client.sendall(connect_line("example.net", 443))
+            client.settimeout(5)
+            reply = client.recv(4096).decode("latin-1")
+        check("a port listener applies the allowlist", "403" in reply, reply.split("\r\n")[0])
+        with open(log, encoding="utf-8") as fh:
+            entries = fh.read()
+        check("a refusal on the port listener is in the audit log",
+              "deny\tallowlist\texample.net" in entries)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    for label, where in (("a wildcard address", "0.0.0.0:0"), ("a host name", "localhost:0")):
+        result = subprocess.run(
+            [sys.executable, PROXY, "--listen", where, "--allowlist", allow,
+             "--log", log],
+            capture_output=True, text=True, timeout=30,
+        )
+        check(f"--listen refuses {label}", result.returncode != 0,
+              result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "")
+
+
 def main():
     proxy = load_proxy()
     check_policy(proxy)
     check_log_fields(proxy)
     check_high_fd(proxy)
     with tempfile.TemporaryDirectory() as work:
+        check_listener(work)
         check_live(work)
         check_tunnel(work)
         check_tunnel_edges(work)
