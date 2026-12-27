@@ -345,52 +345,73 @@ class Handler(socketserver.BaseRequestHandler):
         upstream.settimeout(None)
         client.settimeout(None)
 
-        client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        # The decision is logged now, not when the tunnel ends: a keep-alive
-        # upstream can hold a tunnel open long after the proxy outlives it, and
-        # an audit line that only exists if the process survived is not an
-        # audit line. The byte counts follow in a close line.
-        log_line(srv.log_path, [srv.session, "allow", host, chosen])
+        # From here the upstream socket is this handler's to close, whatever
+        # happens. The 200 is a write to the client like any other and fails on a
+        # client that has gone away, a socketpair fails when descriptors run out,
+        # and a thread fails to start under load: leaving the upstream open in any
+        # of those cases holds a connection to the far side that nothing will ever
+        # use, and it is only released when the object is collected.
         sent = [0]
         received = [0]
+        established = False
+        wake = None
+        try:
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            established = True
+            # The decision is logged now, not when the tunnel ends: a keep-alive
+            # upstream can hold a tunnel open long after the proxy outlives it, and
+            # an audit line that only exists if the process survived is not an
+            # audit line. The byte counts follow in a close line.
+            log_line(srv.log_path, [srv.session, "allow", host, chosen])
 
-        # A reset in one direction has to stop the other one, and closing or
-        # shutting down a socket does not wake a recv that another thread is
-        # already blocked in. The pumps wait on their socket and this pipe
-        # together, so a failure can be handed across.
-        wake_r, wake_w = socket.socketpair()
+            # A reset in one direction has to stop the other one, and closing or
+            # shutting down a socket does not wake a recv that another thread is
+            # already blocked in. The pumps wait on their socket and this pipe
+            # together, so a failure can be handed across.
+            wake = socket.socketpair()
 
-        back = threading.Thread(
-            target=pump, args=(upstream, client, received, wake_r, wake_w),
-            daemon=True)
-        back.start()
-        pump(client, upstream, sent, wake_r, wake_w, leftover)
-        # The client is done sending; give the response the rest of the budget
-        # rather than a second. An abandoned tunnel is released by the deadline.
-        back.join(PUMP_GRACE)
-        if back.is_alive():
-            # An upstream that never answers and never closes holds the back pump
-            # past the budget. It is woken through the channel it selects on (a
-            # descriptor closed from another thread is not a wake event), and the
-            # upstream is shut down so a write stuck in sendall fails too.
-            try:
-                wake_w.send(b"x")
-            except OSError:
-                pass
-            try:
-                upstream.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            back.join(5)
-        # The client socket belongs to socketserver, which closes it after this
-        # returns; closing the upstream here also releases a back pump still
-        # waiting in recv.
-        upstream.close()
-        wake_r.close()
-        wake_w.close()
-        log_line(srv.log_path, [srv.session, "close", host,
-                                sent[0], received[0],
-                                int((time.time() - started) * 1000)])
+            back = threading.Thread(
+                target=pump, args=(upstream, client, received, wake[0], wake[1]),
+                daemon=True)
+            back.start()
+            pump(client, upstream, sent, wake[0], wake[1], leftover)
+            # The client is done sending; give the response the rest of the budget
+            # rather than a second. An abandoned tunnel is released by the deadline.
+            back.join(PUMP_GRACE)
+            if back.is_alive():
+                # An upstream that never answers and never closes holds the back
+                # pump past the budget. It is woken through the channel it selects
+                # on (a descriptor closed from another thread is not a wake event),
+                # and the upstream is shut down so a write stuck in sendall fails
+                # too.
+                try:
+                    wake[1].send(b"x")
+                except OSError:
+                    pass
+                try:
+                    upstream.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                back.join(5)
+        except OSError as exc:
+            # A client that goes away between the CONNECT and the 200 is not an
+            # error worth a traceback: it is a tunnel that never carried traffic.
+            # The class name is recorded because the client may have seen the 200
+            # and believe otherwise.
+            log_line(srv.log_path, [srv.session, "error", host, chosen,
+                                    exc.__class__.__name__])
+        finally:
+            # The client socket belongs to socketserver, which closes it after this
+            # returns; closing the upstream here also releases a back pump still
+            # waiting in recv.
+            upstream.close()
+            if wake is not None:
+                wake[0].close()
+                wake[1].close()
+        if established:
+            log_line(srv.log_path, [srv.session, "close", host,
+                                    sent[0], received[0],
+                                    int((time.time() - started) * 1000)])
 
 
 class TcpServer(socketserver.ThreadingTCPServer):
@@ -417,6 +438,10 @@ def bind_listener(args):
     host, _, port = args.listen.rpartition(":")
     if not port.isdigit() or not host:
         sys.exit(f"jcode-sandbox-egress: --listen wants ADDR:PORT, got {args.listen!r}")
+    if int(port) > 65535:
+        # bind() would raise OverflowError from inside TcpServer, which surfaces as
+        # a traceback rather than the usage error this is.
+        sys.exit(f"jcode-sandbox-egress: --listen PORT must be 0-65535, got {port}")
     try:
         address = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
@@ -451,9 +476,16 @@ def exit_with_parent():
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
         PR_SET_PDEATHSIG = 1
+        parent = os.getppid()
         libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
     except (OSError, AttributeError):
-        pass
+        return
+    # The kernel signals this process only while the parent that was there at the
+    # call is still the parent. A parent that died first leaves this process
+    # reparented and no signal is ever sent, which is precisely the SIGKILL that
+    # this exists for, so the window is checked rather than assumed.
+    if os.getppid() != parent:
+        sys.exit(0)
 
 
 def main():

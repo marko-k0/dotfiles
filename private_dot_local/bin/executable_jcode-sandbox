@@ -392,6 +392,10 @@ sandbox() {
         --env "JCODE_RUNTIME_DIR=$RUN"
     )
     local net_args=()
+    # The waiter exists for the forwarded ports. With no namespace there are none,
+    # so the command is exec'd directly rather than through a shell that would
+    # walk an empty port list first.
+    local run_argv=(-- /bin/sh -c "$WAITER" jcode-sandbox)
     if [ "$NETWORK" = "isolated" ]; then
         # Proxy settings reach only the one door that is a proxy. litellm and
         # any extra door are dialled directly on loopback, which NO_PROXY keeps
@@ -419,6 +423,7 @@ sandbox() {
         env_args+=(--env "JCODE_SANDBOX_WAIT_PORTS=${DOOR_PORTS[*]} $PROXY_PORT")
     else
         net_args=(--network)
+        run_argv=(--)
     fi
     # Cleared environment: the box gets only the names listed here, so an
     # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
@@ -463,7 +468,7 @@ sandbox() {
         "${BOX_MAPS[@]}" \
         "${env_args[@]}" \
         "${net_args[@]}" \
-        -- /bin/sh -c "$WAITER" jcode-sandbox "$@"
+        "${run_argv[@]}" "$@"
 }
 
 # --- pool ownership --------------------------------------------------------
@@ -594,7 +599,10 @@ pool_stop_box() {
         # With the slash: pool "a" and pool "ab" have state paths that differ
         # only there, and matching the prefix would signal both.
         case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac
-        kill "-$sig" "$pid" 2>/dev/null || kill "$sig" "$pid" 2>/dev/null || true
+        # The group form is what takes the box down with the keeper. The fallback
+        # spells the signal with -s because a bare `kill TERM $pid` is parsed as
+        # a pid, so the old fallback could only ever fail.
+        kill "-$sig" "$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null || true
     done
 }
 
@@ -785,8 +793,10 @@ run_box() {
     # the lock is that a killed keeper can be replaced. Closing a descriptor that
     # is not open is a no-op.
     if [ -t 0 ]; then
+        # No `return 0`: the status has to survive when set -e is off in a
+        # caller, and it is this branch's last command either way.
         sandbox "$@" 8>&- 9>&-
-        return 0
+        return
     fi
     # `<&0` on purpose: bash redirects an asynchronous command's stdin from
     # /dev/null, and a piped session still needs the real one.
@@ -881,6 +891,13 @@ if [ -n "$POOL_CMD" ]; then
                 "$POOL_NAME" "$RUN/jcode.sock" "$(cat "$STATE/owner.pid")"
             exit 0 ;;
         run)
+            # The keeper is the only thing that runs jcode, so a missing binary
+            # is checked here rather than in the EXEC_MODE branch below: the
+            # keeper loop embeds $JCODE_BIN as $0 and `"" --no-update` fails
+            # silently, which used to leave a pool that restarted nothing once a
+            # second forever and reported itself as running.
+            [ -n "$JCODE_BIN" ] ||
+                die "jcode not found (mise installs the pinned version: chezmoi apply)"
             # The keeper in the foreground, so systemd (or setsid) supervises it.
             KEEPER_MODE=1
             EXEC_MODE=1
@@ -942,7 +959,11 @@ if [ "${1:-}" = "--status" ]; then
     # the cwd it is given. The cd is not in a subshell, so BOX_PID stays visible
     # to the signal trap.
     cd "$WORKSPACE" || die "could not enter $WORKSPACE"
-    run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo "--- routes:"; ip route 2>/dev/null || echo "no routes"'
+    run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo; echo "--- routes:"; tail -n +2 /proc/net/route | wc -l; echo "--- interfaces:"; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " \t" | tr "\n" " "; echo'
+    # /proc, not `ip`: ai-jail's seccomp filter denies the netlink socket when it
+    # builds the namespace (measured: "Cannot open netlink socket: Operation not
+    # permitted"), so `ip route` cannot be used to answer this. Reading the two
+    # files works in either mode and needs nothing installed in the box.
     exit 0
 fi
 

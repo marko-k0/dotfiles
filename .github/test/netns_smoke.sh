@@ -131,6 +131,22 @@ interfaces="$(box awk -F: 'NR > 2 { name = $1; gsub(/[ \t]/, "", name); if (name
 [ -z "$interfaces" ] || fail "the box has an interface besides lo: $(echo "$interfaces" | tr '\n' ' ')"
 note "only lo"
 
+#    The same two answers through the wrapper's own report, which is what a user
+#    actually reads. It used to ask `ip route`, and inside the box that fails for
+#    the seccomp reason above, so --status printed "no routes" from its fallback in
+#    both modes: right by accident here, wrong in shared mode. The report has to
+#    agree with the box and it must not depend on what is installed in it.
+status="$(wrap --status 2>&1)" || fail "--status failed: $status"
+status_routes="$(printf '%s\n' "$status" | awk '/^--- routes:$/ { getline; print }')"
+status_ifaces="$(printf '%s\n' "$status" | awk '/^--- interfaces:$/ { getline; print }')"
+[ "$status_routes" = 0 ] ||
+    fail "--status reports '${status_routes}' routes in the box, expected 0"
+case "$status_ifaces" in
+    lo|lo\ *) ;;
+    *) fail "--status reports interfaces '$status_ifaces', expected only lo" ;;
+esac
+note "--status agrees: no routes, only lo"
+
 # 2. Around the door. With no route this can only fail, and it is the assertion
 #    that catches an accidental host namespace (where it would succeed).
 code="$(box curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' \
@@ -361,7 +377,8 @@ live_pid=$!
 sleep 2
 # This launch prunes as it starts and removes its own state when it exits, so
 # what is left afterwards is exactly what pruning decided to keep.
-JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" box --exec true >/dev/null 2>&1 || true
+JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" box true >/dev/null 2>&1 ||
+    fail "a prune launch failed (box() already passes --exec, so a second one made the command '--exec')"
 survivors=0
 for d in "$WORK"/state/sessions/session-*; do
     [ -d "$d" ] || continue
