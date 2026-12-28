@@ -695,11 +695,25 @@ pool_stop_proxy() {
 }
 
 pool_stop() {
-    local pid
+    local pid fd
     pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
     if pool_owner_is_unit "$pid"; then
         die "pool $POOL_NAME is owned by systemd; stop it with: systemctl --user stop jcode-pool@$POOL_NAME"
     fi
+    # The lock pool_ensure holds while it starts a keeper. Without it, a client
+    # that starts the pool again between the keeper we signal here and the
+    # cleanup below would have its owner.pid/owner.since deleted, and its proxy
+    # reaped, by a stop that is no longer about it. Taken after the unit check so
+    # a pool owned by systemd fails fast instead of waiting.
+    mkdir -p "$STATE"
+    exec {fd}>"$STATE/owner.lock" || die "pool: cannot open $STATE/owner.lock"
+    if ! flock -w 30 "$fd"; then
+        exec {fd}>&-
+        die "pool $POOL_NAME: another operation is starting or stopping it"
+    fi
+    # Re-read under the lock: a start that finished while we waited wrote a new
+    # owner, and a stale pid here would leave the real keeper running.
+    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
     if pool_owner_matches "$pid"; then
         # The keeper is a session leader, and the box it started is a child of a
         # subshell of it, so the group is what has to go: killing only the keeper
@@ -733,6 +747,7 @@ pool_stop() {
     pool_stop_proxy
     sleep 1
     pool_daemon_up && warn "pool $POOL_NAME: the daemon is still holding $RUN/jcode-daemon.lock"
+    exec {fd}>&-
     return 0
 }
 
