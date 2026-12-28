@@ -14,8 +14,8 @@
 #
 # What it can reach:
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
-#   - the toolchain, read-only, for each of ~/.local/bin, ~/.local/share/mise
-#     and ~/.gitconfig that exists
+#   - the toolchain, read-only: ~/.local/bin, ~/.local/share/mise (installs and
+#     shims) and ~/.config/mise, plus ~/.gitconfig, whichever exist
 #   - its own state, read-write (sessions, socket), separate from ~/.jcode
 #   - a host cache directory as ~/.cache, which it cannot rename
 #   - ~/.jcode/config.toml, read-only, for the providers and models you already
@@ -83,7 +83,14 @@ if [ -e "$HOME/.gitconfig" ]; then
 fi
 # The toolchain mounts are optional for the same reason: a home without them (a
 # minimal box, or a scratch HOME in a test) must not become a bwrap abort.
-for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
+#
+# ~/.config/mise is what makes the shims honour the pins. Without it a shim falls
+# back to whatever version happens to be installed (mise's own resolution), so
+# `mise which node` reports "not currently active" and a sandboxed `node`/`npm`
+# can silently run a different version than the host. With it, the sandbox sees
+# the same config.toml and lock as the host. Read-only: pins are the host's, not
+# the sandbox's.
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise" "$HOME/.config/mise"; do
     if [ -e "$d" ]; then
         OPTIONAL_RO+=(--ro-bind "$d" "$d")
     fi
