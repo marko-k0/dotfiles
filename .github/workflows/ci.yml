@@ -229,6 +229,7 @@ jobs:
             < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-omni-env.conf
           for want in 'OMNIGENT_AUTH_ENABLED=1' 'OMNIGENT_HARNESS_IDLE_TIMEOUT_S=0' \
             'HARNESS_ACP_PROMPT_TIMEOUT_S=900' \
+            'OMNIGENT_RUNNER_ENV_PASSTHROUGH=HARNESS_ACP_PROMPT_TIMEOUT_S' \
             'OMNIGENT_WS_ALLOWED_ORIGINS=http://127.0.0.1:6767'; do
             grep -qx "${want}" /tmp/render-omni-env.conf || {
               echo "ERROR: the environment file is missing ${want}" >&2; exit 1; }

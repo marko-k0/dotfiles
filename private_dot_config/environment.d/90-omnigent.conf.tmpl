@@ -16,6 +16,13 @@ OMNIGENT_AUTH_ENABLED=1
 # runners apply these, not the shell that launched them.
 OMNIGENT_HARNESS_IDLE_TIMEOUT_S=0
 HARNESS_ACP_PROMPT_TIMEOUT_S=900
+# ...but the per-session runner does NOT inherit the host's environment: it is
+# spawned from an allowlist (omnigent/host/connect.py) so the host owner's
+# secrets stay put, and HARNESS_ACP_PROMPT_TIMEOUT_S is not on it. Named here,
+# the value reaches the process that runs the ACP executor; without it that
+# process keeps the built-in 300s and a slow first turn dies with "Timeout
+# waiting for ACP response" no matter what the line above says.
+OMNIGENT_RUNNER_ENV_PASSTHROUGH=HARNESS_ACP_PROMPT_TIMEOUT_S
 {{- if and (hasKey . "omnigent_origins") .omnigent_origins }}
 OMNIGENT_WS_ALLOWED_ORIGINS={{ join "," .omnigent_origins }}
 {{- end }}
