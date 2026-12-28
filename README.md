@@ -82,10 +82,10 @@ mise:
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
     "aqua:cilium/cilium-cli": "0.20.2"
-    rust:                       # table spec: version + rustup options
-      version: "1.97.0"
-      profile: minimal          # no rust-docs; ~750 MB instead of ~1.6 GB
-      components: [rust-analyzer, rust-src, rustfmt, clippy]
+    node: "22.23.5"                          # runtime for the agent CLIs
+    "aqua:rust-lang/rustup": "1.29.4"        # manager only, no Rust version
+    "npm:@openai/codex": "0.160.0"
+    "npm:@earendil-works/pi-coding-agent": "1.0.2"
 
 packages:
   debian:   [fish, tmux, git, curl, powerline, direnv, kitty-terminfo]
@@ -98,6 +98,11 @@ integration (login shell, terminfo, daemons, PAM, `/etc` files), sits in a
 prompt hot path, or is a security primitive whose distro backports matter
 (git, curl). Everything else that ships release binaries goes to mise. A tool
 may appear in only one list; CI enforces that for debian and arch.
+
+`node` is the case that decides on a version, not a category: `pi` declares
+`node >=22.19`, debian 24.04 ships 18, so node is a mise tool and no distro
+`nodejs`/`npm` is declared. Mason's npm-backed servers and the two agent CLIs
+then share one interpreter instead of racing a distro copy.
 
 Beyond the core set, the same file declares two groups that are kept out of the
 snippet above for readability:
@@ -154,14 +159,25 @@ string; it is rendered into `config.toml` as a TOML inline table, so every optio
 the backend supports is available:
 
 ```toml
-"rust" = { version = "1.97.0", profile = "minimal", components = ["rust-analyzer", "rust-src", "rustfmt", "clippy"] }
+"http:jcode" = { version = "1.10.0", url = "https://github.com/1jehuang/jcode/releases/download/v{{ version }}/jcode-{{ os() }}-{{ arch(x64=\"x86_64\", arm64=\"aarch64\") }}.tar.gz", rename_exe = "jcode", filter_bins = ["jcode"] }
 ```
 
-Rust needs this form: `rust-analyzer` is not part of rustup's minimal profile, and
-without the component the rustup proxy in `~/.cargo/bin` falls back into mise's
-shim for the same name and recurses (see Troubleshooting). `rustfmt` and `clippy`
-are explicit for the same reason — the minimal profile omits them, and the repo
-format-on-save autocmd needs `rustfmt`.
+jcode needs this form: its release ships a launcher that is not named `jcode`
+for the `github` backend to shim, so `rename_exe` renames it and `filter_bins`
+keeps that one command.
+
+**Rust is not a mise tool.** Only `rustup` is pinned, as a plain aqua binary.
+The toolchains are deliberately unpinned: mise's `rust` backend exports
+`RUSTUP_TOOLCHAIN`, which rustup ranks *above* a repository's
+`rust-toolchain.toml`, so a mise-pinned Rust silently overrides the version a
+project asks for. `run_once_after_35_rustup.sh` sets up `~/.cargo/bin` by
+running the mise-provided binary as `rustup-init` (only that entry point writes
+the cargo/rustc proxies) and sets a floating `stable` default when no default
+toolchain is configured yet, so a bare `cargo` works while any repo that pins a
+channel gets that channel. An existing default is never overridden. Both rustup
+and the mise shim dispatch on `argv[0]`, so the hook resolves the real install
+(`mise which rustup`) before creating the `rustup-init` link: linking the shim
+would just make mise answer "rustup-init is not a valid shim".
 
 **Bumping a version** is a data edit:
 
@@ -946,7 +962,7 @@ a pin (or declare `"latest"` for a tool).
 | Component | Update |
 |-----------|--------|
 | mise itself | `mise self-update` (run by `./update.sh`) |
-| any mise tool (go, neovim, kubectl, k9s, trivy, rust, …) | bump the pin in `software.yaml`, then `chezmoi apply` |
+| any mise tool (go, neovim, kubectl, k9s, trivy, node, …) | bump the pin in `software.yaml`, then `chezmoi apply` |
 | LazyVim + nvim plugins | `nvim --headless "+Lazy! update" +qa` (also `./update.sh`) |
 | tmux plugins | `~/.tmux/plugins/tpm/bin/update_plugins all`, then `prefix + I` |
 | fish plugins | `fish -c 'fisher update'` (the apply hook does this automatically when `fish_plugins` changes) |
@@ -974,6 +990,13 @@ of being fetched and trusted.
   republished.
 - The lock records per-platform sha256 and URLs, plus `provenance` where the
   recipe declares cosign, SLSA or GitHub attestations.
+- npm-backed tools (the agent CLIs) also get dependency sidecars under
+  `private_dot_config/mise/.mise/locks/<tool>/<version>/` (`aube-lock.yaml` plus
+  the `package.json` it resolved), which the lock references by relative path.
+  They are committed and deployed with the lock: leave them out and
+  `mise install --locked` dies with `dependency sidecar ...: No such file or
+  directory` before installing anything, which is how a lock-only checkout
+  failed in CI. `./lock.sh` writes and verifies them alongside `mise.lock`.
 
 `~/.config/nvim/lazy-lock.json` is the equivalent for Neovim: written by
 lazy.nvim on every sync/update, machine-local and likewise not managed by
@@ -1131,6 +1154,7 @@ dotfiles/
 │   ├── kitty/                       # ~/.config/kitty/
 │   ├── mise/config.toml.tmpl        # ~/.config/mise/config.toml (rendered [tools])
 │   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
+│   ├── mise/dot_mise/locks/         # -> ~/.config/mise/.mise/locks (npm sidecars)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
@@ -1179,7 +1203,7 @@ Install integrity, in layers:
 | Layer | What it does |
 |---|---|
 | Pinned versions | every tool is a fixed version in `software.yaml`; `latest` is opt-in per tool |
-| Committed `mise.lock` | per-platform sha256 for all 40 tools; the hook installs with `--locked`, so an artifact outside the lock fails instead of being trusted |
+| Committed `mise.lock` | per-platform sha256 for every declared tool; the hook installs with `--locked`, so an artifact outside the lock fails instead of being trusted |
 | Pinned digests | every artifact is pinned by sha256 per platform in the lock. The three `github:` plugins (`df-pv`, `foreach`, `edit-secret`) publish no signature, so their digests come from their `checksums.txt` via the lock, and a republished artifact shows up as a lock diff |
 | Publisher verification | mise checks whatever the recipe declares: cosign (`cosign`, `pluto`, `trivy`, `yq`), GitHub attestations (`golangci-lint`, `uv`, `zizmor`), otherwise the release checksum file. The lock records the type it verified: `grep provenance mise.lock` |
 | Explicit settings | `aqua.cosign`, `aqua.github_attestations`, `aqua.minisign`, `aqua.slsa` are set to `true` in the rendered config so a future mise default cannot silently weaken them |
@@ -1370,39 +1394,25 @@ activates mise (via `config.fish`); plain `bash`/`sh` scripts need
 `mise exec -- <cmd>`, or the tool belongs in `global_tools` so `hybrid` mode
 symlinks it into `/usr/local/bin`.
 
-**`rust-analyzer` loops or fails with `mise ERROR shim fallback recursion
-detected for rust-analyzer`.** This is mise's rust backend plus rustup, not a
-broken config here. mise installs Rust through rustup, and rustup ships a
-`rust-analyzer` *proxy* in `~/.cargo/bin` whether or not the toolchain has the
-component; mise also creates a shim for it. So the proxy reports `rust-analyzer
-is unavailable for the active toolchain`, falls back to `PATH`, finds mise's
-shim, which asks rustup again: a loop.
-
-The cause is a missing rustup component (`rust-analyzer` is not part of
-rustup's `minimal`/`default` profiles). Fix it in the toolchain:
+**`rust-analyzer` reports `mise ERROR shim fallback recursion detected`.**
+Only a leftover mise `rust` entry causes this. mise's rust backend exports
+`RUSTUP_TOOLCHAIN` and ships its own `rust-analyzer` shim, while rustup also
+writes a `rust-analyzer` proxy into `~/.cargo/bin`; when the toolchain lacks the
+component, the proxy reports "unavailable for the active toolchain", falls back
+to `PATH`, finds mise's shim, and recurses. This repo installs no Rust through
+mise, so check for a stale entry:
 
 ```bash
-rustup component add rust-analyzer          # add rust-src too for std source
-rust-analyzer --version                      # -> rust-analyzer 1.97.1 (8bab26f)
+mise ls rust                          # anything here is from an old config
+mise uninstall rust
 ```
 
-To make it permanent for a mise-managed Rust, declare the components instead of
-installing them by hand, so `mise install` re-adds them after a toolchain bump:
-
-```toml
-[tools]
-rust = { version = "1.97", profile = "minimal", components = ["rust-analyzer", "rust-src", "rustfmt", "clippy"] }
-```
-
-That is exactly what `.chezmoidata/software.yaml` now declares for this repo
-(`mise.tools.rust`), so a fresh machine gets a working `rust-analyzer` without
-the manual step. The same table works in a project-local `mise.toml` when a repo
-wants a different toolchain.
-
-Notes: `profile: minimal` keeps `RUSTUP_HOME` at about 750 MB; rustup's `default`
-profile adds `rust-docs` and roughly doubles that. Excluding the shim
-(`mise settings shims.exclude=rust-analyzer`) only turns the loop into a clean
-`Unknown binary 'rust-analyzer'` error; it is not a fix.
+Rust comes from rustup instead (see "Rust is not a mise tool" above): the
+toolchain that a repository requests through `rust-toolchain.toml` supplies its
+own components, and the floating `stable` default installed by
+`run_once_after_35_rustup.sh` carries `rust-analyzer` and `rust-src`. Add a
+component to a pinned toolchain with `rustup component add rust-analyzer`, never
+by declaring a mise `rust` tool.
 
 **`mise WARN [sloth] aqua version filter error: Invalid operand for operator !`**
 (repeated once per release tag). The aqua registry entry for `slok/sloth` declares
