@@ -51,6 +51,10 @@ EMBEDDED_V4 = (
     ipaddress.ip_network("64:ff9b:1::/48"),
     ipaddress.ip_network("2002::/16"),
 )
+# 100.64.0.0/10 is CGNAT (RFC 6598). `ipaddress` does not count it as private,
+# so the guard has to name it. Built once here: `address_allowed` runs on every
+# resolved address, and rebuilding the network object per call is pure waste.
+CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 
 class HeadTooLarge(Exception):
@@ -142,9 +146,7 @@ def address_allowed(ip):
         return False
     if ip.is_multicast or ip.is_reserved or ip.is_unspecified:
         return False
-    # 100.64.0.0/10 is CGNAT, which ipaddress does not count as private.
-    cgnat = ipaddress.ip_network("100.64.0.0/10")
-    if ip.version == 4 and ip in cgnat:
+    if ip.version == 4 and ip in CGNAT_V4:
         return False
     if ip.version == 6:
         for net in EMBEDDED_V4:
