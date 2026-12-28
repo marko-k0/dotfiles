@@ -390,7 +390,7 @@ check_pinned_versions() {
 
 # ops tooling: every declared mise tool must resolve through the shims
 check_mise_tools_resolve() {
-    su tester -c "fish -c 'command -q istioctl; and command -q kubebuilder; and command -q yq; and command -q fortio; and command -q grpcurl; and command -q crane; and command -q k9s; and command -q stern; and command -q dlv; and command -q golangci-lint; and command -q kubens; and command -q kubectx; and command -q pluto; and command -q kubeconform; and command -q kube-score; and command -q trivy; and command -q sloth; and command -q k3d; and command -q protoc; and command -q kubectl-tree; and command -q kubectl-view-secret; and command -q df-pv; and command -q kubectl-foreach; and command -q kubectl-edit_secret; and command -q cosign; and command -q gitleaks; and command -q jactionlint; and command -q zizmor; and command -q vale; and command -q shellcheck; and command -q shfmt'" || {
+    su tester -c "fish -c 'command -q istioctl; and command -q kubebuilder; and command -q yq; and command -q fortio; and command -q grpcurl; and command -q crane; and command -q k9s; and command -q stern; and command -q dlv; and command -q golangci-lint; and command -q kubens; and command -q kubectx; and command -q pluto; and command -q kubeconform; and command -q kube-score; and command -q trivy; and command -q sloth; and command -q k3d; and command -q protoc; and command -q node; and command -q npm; and command -q rustup; and command -q codex; and command -q pi; and command -q kubectl-tree; and command -q kubectl-view-secret; and command -q df-pv; and command -q kubectl-foreach; and command -q kubectl-edit_secret; and command -q cosign; and command -q gitleaks; and command -q jactionlint; and command -q zizmor; and command -q vale; and command -q shellcheck; and command -q shfmt'" || {
         echo "ERROR: one or more mise tools are not on PATH" >&2
         exit 1
     }
@@ -446,15 +446,14 @@ check_diagnostics_present() {
             exit 1
         }
     done
-    # Mason's npm-backed LSP servers and zip artifacts need these at nvim
-    # runtime; without them the four yaml/docker/json servers silently fail
-    # to install (the gap that produced the VM Mason errors).
-    for b in node npm unzip; do
-        command -v "$b" >/dev/null || {
-            echo "ERROR: missing mason dependency: $b" >&2
-            exit 1
-        }
-    done
+    # Mason needs unzip from the distro; its npm-backed LSP servers need node and
+    # npm, which come from mise (asserted by check_mise_tools_resolve). Without
+    # them the four yaml/docker/json servers silently fail to install (the gap
+    # that produced the VM Mason errors).
+    command -v unzip >/dev/null || {
+        echo "ERROR: missing mason dependency: unzip" >&2
+        exit 1
+    }
 }
 
 # Re-run bootstrap: init.sh documents itself as always-safe to re-run, so CI
