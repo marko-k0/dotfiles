@@ -4,7 +4,9 @@
 # ends and takes every other client's daemon with it. Under systemd it belongs to
 # the user manager instead, which restarts it and outlives every login.
 Description=jcode sandbox pool %i (daemon in its own namespace)
-After=default.target
+# No After=default.target here: [Install] already wants this service, so asking
+# to be ordered after the same target is a cycle, and systemd breaks cycles by
+# dropping a job - which can leave an enabled pool not started at login.
 
 [Service]
 Type=simple
