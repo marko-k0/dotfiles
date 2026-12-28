@@ -18,8 +18,9 @@
 # ai-jail does not: jcode's state, and the one thing that leaves the box.
 #
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
-#   - the toolchain, read-only, for each of ~/.local/bin, ~/.local/share/mise
-#     and ~/.gitconfig that exists
+#   - the toolchain, read-only: ~/.local/bin, ~/.local/share/mise (installs and
+#     shims) and ~/.config/mise (the pins those shims read), plus ~/.gitconfig,
+#     whichever exist
 #   - its own state, read-write (sessions, socket), separate from ~/.jcode. An
 #     interactive session shares that state across launches so --resume works; an
 #     ACP client gets its own, because a daemon runs tool calls in the namespace
@@ -214,7 +215,14 @@ if [ -e "$HOME/.config/gh" ]; then
 fi
 # The toolchain mounts are optional for the same reason: a home without them (a
 # minimal box, or a scratch HOME in a test) must not become a launch failure.
-for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
+#
+# ~/.config/mise is what makes the shims honour the pins. Without it a shim falls
+# back to whatever version happens to be installed (mise's own resolution), so
+# `mise which node` reports "not currently active" and a sandboxed `node` or
+# `kubectl` silently runs a different version than the host. With it the sandbox
+# reads the same config.toml and lock as the host. Read-only, like the rest of
+# the toolchain: the pins are the host's, not the session's.
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise" "$HOME/.config/mise"; do
     if [ -e "$d" ]; then
         OPTIONAL_MAPS+=(--map "$d")
     fi

@@ -482,6 +482,18 @@ The file carries the other variables those daemons read for the same reason:
 `OMNIGENT_WS_ALLOWED_ORIGINS`. Variables that only shape an interactive shell
 (`PATH`, `EDITOR`) stay in `config.fish`.
 
+`HARNESS_ACP_PROMPT_TIMEOUT_S` needs one companion line. omnigent spawns each
+session's runner from an **allowlist** of the host environment
+(`omnigent/host/connect.py`) so the host owner's secrets do not reach it, and the
+ACP deadline is not on that list: the host holds 900s, the runner runs the ACP
+executor and keeps the built-in 300s, and a slow first turn dies with
+`inner executor error: Timeout waiting for ACP response` exactly 300s in.
+`OMNIGENT_RUNNER_ENV_PASSTHROUGH` names the variables that still get through, so
+the deadline only takes effect when it is listed there too. The measurement is
+one call to their own builder: pass it a host env holding 900 and it comes back
+without that name, then with it once the passthrough lists it. OMNIGENT_-prefixed
+names are not blanket-forwarded either — each one is on the list by name.
+
 The admin account is created on the first boot that sees
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME`): export it for that one start, then
@@ -726,7 +738,7 @@ depend on `~/.config/ai-jail/config.toml` having been applied:
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions and socket (`JCODE_HOME`, `JCODE_RUNTIME_DIR`); a pooled client gets the runtime directory read-only |
-| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.config/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain, installs *and* the pins that select them |
 | `~/.config/gh` (if present) | ro | `gh` and `git` over https authenticate as the host user |
 | `~/.jcode/config.toml` (if present) | copy | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
@@ -742,6 +754,15 @@ trade is the obvious one: anything in the session can read that token, so scope
 the login instead of treating the sandbox as a boundary. A host that keeps the
 token in a keyring and not in `hosts.yml` gets a `gh` that is installed and
 unauthenticated, which looks like a bug and is not.
+
+`~/.config/mise` is mounted for a reason that is easy to lose. A mise shim finds
+its version through mise's config, so with the config hidden it falls back to
+whatever versions happen to be installed: still *a* working `node` or `kubectl`,
+which is why nothing fails loudly. Measured in this box, `--exec /bin/sh -c 'mise
+which kubectl'` says `kubectl is a mise bin however it is not currently active`
+without the mount and prints `installs/kubectl/1.37.2/kubectl` with it; the shim
+on its own answered with an arbitrary installed build, not the pinned one. The
+mount is read-only: the pins are the host's, which is the point of having them.
 
 Everything else in `$HOME` is an empty tmpfs. There is no `~/.ssh`, no
 `~/.config/jcode` provider env files, no `~/.jcode` history or account pool, no
