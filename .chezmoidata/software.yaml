@@ -111,7 +111,8 @@ mise:
     kubectx: "0.11.0"   # kubens is declared separately below
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
-    node: "22.23.5"     # runtime for the agent CLIs below
+    node: "22.23.5"     # runtime for the agent CLIs below; must be mise-owned:
+                        # debian 24.04 ships node 18, pi needs >=22.19
     "aqua:rust-lang/rustup": "1.29.4"   # toolchain manager only, no rust version
     # Agent CLIs the omnigent harnesses shell out to: codex (codex-native) and
     # pi (pi-native). Rust toolchains come from each repo's rust-toolchain.toml,
@@ -209,8 +210,6 @@ packages:
     - iotop
     - sysstat          # sar, iostat, mpstat
     - mosh             # mobile shell; needs UDP 60000-61000 to reach the host
-    - nodejs
-    - npm
     - unzip
     # tailscale comes from pkgs.tailscale.com, NOT the distro archives: this
     # name resolves only after run_once_before_00-tailscale-repo.sh adds that
@@ -254,8 +253,6 @@ packages:
     - sysstat
     - mosh
     - tailscale        # official Arch repo since 2021 (no AUR needed)
-    - nodejs
-    - npm
     - unzip
     - iproute2
     - procps-ng

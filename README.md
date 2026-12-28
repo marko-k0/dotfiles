@@ -99,6 +99,11 @@ prompt hot path, or is a security primitive whose distro backports matter
 (git, curl). Everything else that ships release binaries goes to mise. A tool
 may appear in only one list; CI enforces that for debian and arch.
 
+`node` is the case that decides on a version, not a category: `pi` declares
+`node >=22.19`, debian 24.04 ships 18, so node is a mise tool and no distro
+`nodejs`/`npm` is declared. Mason's npm-backed servers and the two agent CLIs
+then share one interpreter instead of racing a distro copy.
+
 Beyond the core set, the same file declares two groups that are kept out of the
 snippet above for readability:
 
@@ -985,6 +990,13 @@ of being fetched and trusted.
   republished.
 - The lock records per-platform sha256 and URLs, plus `provenance` where the
   recipe declares cosign, SLSA or GitHub attestations.
+- npm-backed tools (the agent CLIs) also get dependency sidecars under
+  `private_dot_config/mise/.mise/locks/<tool>/<version>/` (`aube-lock.yaml` plus
+  the `package.json` it resolved), which the lock references by relative path.
+  They are committed and deployed with the lock: leave them out and
+  `mise install --locked` dies with `dependency sidecar ...: No such file or
+  directory` before installing anything, which is how a lock-only checkout
+  failed in CI. `./lock.sh` writes and verifies them alongside `mise.lock`.
 
 `~/.config/nvim/lazy-lock.json` is the equivalent for Neovim: written by
 lazy.nvim on every sync/update, machine-local and likewise not managed by
@@ -1142,6 +1154,7 @@ dotfiles/
 │   ├── kitty/                       # ~/.config/kitty/
 │   ├── mise/config.toml.tmpl        # ~/.config/mise/config.toml (rendered [tools])
 │   ├── mise/mise.lock               # ~/.config/mise/mise.lock (committed; --locked)
+│   ├── mise/dot_mise/locks/         # -> ~/.config/mise/.mise/locks (npm sidecars)
 │   ├── nvim/                        # ~/.config/nvim/ (LazyVim: init.lua,
 │   │   │                            # lua/config/, lua/plugins/ - all managed)
 │   └── private_fish/                # ~/.config/fish/ (config.fish is a template)
