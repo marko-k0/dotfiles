@@ -494,17 +494,6 @@ The file carries the other variables those daemons read for the same reason:
 `OMNIGENT_WS_ALLOWED_ORIGINS`. Variables that only shape an interactive shell
 (`PATH`, `EDITOR`) stay in `config.fish`.
 
-`HARNESS_ACP_PROMPT_TIMEOUT_S` needs one companion line. omnigent spawns each
-session's runner from an **allowlist** of the host environment
-(`omnigent/host/connect.py`) so the host owner's secrets do not reach it, and the
-ACP deadline is not on that list: the host holds 900s, the runner runs the ACP
-executor and keeps the built-in 300s, and a slow first turn fails with
-`inner executor error: Timeout waiting for ACP response` exactly 300s in.
-`OMNIGENT_RUNNER_ENV_PASSTHROUGH` names the variables that still get through,
-so the deadline only takes effect when it is listed there too. Check it from
-outside with `tr '\0' '\n' < /proc/<runner pid>/environ | grep ACP_PROMPT`
-while a turn is running.
-
 The admin account is created on the first boot that sees
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_PASSWORD` (optionally with
 `OMNIGENT_ACCOUNTS_INIT_ADMIN_USERNAME`): export it for that one start, then
@@ -738,7 +727,7 @@ Mount list, which is the whole policy:
 |---|---|---|
 | `~/Dev` (`JCODE_SANDBOX_WORKSPACE`) | rw | the only place the agent writes |
 | `~/.local/state/jcode-sandbox` | rw | its own sessions, socket, logs (`JCODE_HOME`, `JCODE_RUNTIME_DIR`) |
-| `~/.local/bin`, `~/.local/share/mise`, `~/.config/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain, installs *and* the pins that select them |
+| `~/.local/bin`, `~/.local/share/mise`, `~/.gitconfig`, each only if it exists | ro | the toolchain |
 | `~/.jcode/config.toml` (if present) | ro | providers and models you already configured |
 | `~/.cache` | rw | `$CACHE` on disk (`~/.cache/jcode-sandbox`), so builds do not fill RAM |
 | `/usr`, `/etc`, `/dev`, `/proc` | ro | the base system |
@@ -757,16 +746,6 @@ whatever it points at. The wrapper additionally refuses symlinks at every bind
 source, so a swapped path stops startup instead of exposing the real `$HOME`.
 The cwd must be under the workspace, so a session cannot be started in a
 directory the sandbox does not mount.
-
-`~/.config/mise` is mounted for a reason that is easy to lose: a mise shim finds
-its version through mise's config, and with the config hidden the shim falls back
-to whatever versions happen to be installed. That is still *a* working `node` or
-`kubectl`, so the failure is silent. It surfaced when `node`/`npm` stopped being
-distro packages: `mise which node` answered "not currently active" inside the
-sandbox, the shim ran a leftover version, and the pins the rest of this repo
-relies on did not apply. With the config mounted read-only the sandbox resolves
-`kubectl` to `1.37.2` and `go` to `1.27.4` — the same versions as the host —
-instead of an arbitrary installed one.
 
 With omnigent, either wrap the harness (`command: jcode-sandbox acp` in a custom
 ACP agent) or let omnigent do it: its `os_env.sandbox` does confine ACP harness
