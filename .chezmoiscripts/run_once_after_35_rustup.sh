@@ -29,6 +29,29 @@ if [ ! -x "$RUSTUP" ]; then
     exit 1
 fi
 
+# A mise shim is a symlink chain ending at the mise binary and dispatches on
+# argv[0], so a link to it named rustup-init only makes mise answer "rustup-init
+# is not a valid shim". rustup dispatches on argv[0] too, so the proxies step
+# needs the real binary: detect a shim by what it resolves to (or by the default
+# shim directory, where readlink -f is unavailable) and ask mise for the install.
+shim=""
+case "$(basename "$(readlink -f "$RUSTUP" 2>/dev/null || printf '%s' "$RUSTUP")")" in
+    mise) shim=1 ;;
+esac
+case "$RUSTUP" in
+    */mise/shims/*) shim=1 ;;
+esac
+if [ -n "$shim" ]; then
+    MISE_BIN="$(command -v mise 2>/dev/null || true)"
+    [ -n "$MISE_BIN" ] || MISE_BIN="$HOME/.local/bin/mise"
+    resolved="$("$MISE_BIN" which rustup 2>/dev/null || true)"
+    if [ -z "$resolved" ] || [ ! -x "$resolved" ]; then
+        echo "ERROR: [rustup] '$RUSTUP' is a mise shim and 'mise which rustup' returned nothing; run 'mise install'" >&2
+        exit 1
+    fi
+    RUSTUP="$resolved"
+fi
+
 # `rustup toolchain install` writes no cargo/rustc proxies in ~/.cargo/bin; only
 # the rustup-init entry point sets those up. The same binary serves both, keyed
 # on argv[0], so a temporary rustup-init link runs the full install.

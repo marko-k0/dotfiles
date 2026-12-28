@@ -169,7 +169,10 @@ project asks for. `run_once_after_35_rustup.sh` sets up `~/.cargo/bin` by
 running the mise-provided binary as `rustup-init` (only that entry point writes
 the cargo/rustc proxies) and sets a floating `stable` default when no default
 toolchain is configured yet, so a bare `cargo` works while any repo that pins a
-channel gets that channel. An existing default is never overridden.
+channel gets that channel. An existing default is never overridden. Both rustup
+and the mise shim dispatch on `argv[0]`, so the hook resolves the real install
+(`mise which rustup`) before creating the `rustup-init` link: linking the shim
+would just make mise answer "rustup-init is not a valid shim".
 
 **Bumping a version** is a data edit:
 
