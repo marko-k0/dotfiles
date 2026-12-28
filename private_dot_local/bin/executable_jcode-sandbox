@@ -73,6 +73,20 @@ STATE="$STATE_BASE"
 SESSION_KEY=""
 JHOME="$STATE/home"
 RUN="$STATE/run"
+# A per-client state directory is named by mktemp rather than
+# "session-<seconds>-<pid>": a pid can be reused within the same second after a
+# crash, and the directory of the launch that crashed is only pruned by the next
+# one, so the two would share a home and fight over the session lock. mktemp also
+# creates the directory, so nothing has to guess whether a name is free.
+new_session_state() {
+    mkdir -p "$STATE_BASE/sessions" ||
+        die "could not create $STATE_BASE/sessions"
+    chmod 0700 "$STATE_BASE" "$STATE_BASE/sessions" 2>/dev/null || true
+    local dir
+    dir="$(mktemp -d "$STATE_BASE/sessions/session-XXXXXXXX")" ||
+        die "could not create a session state directory under $STATE_BASE/sessions"
+    SESSION_KEY="${dir##*/}"
+}
 settle_state() {
     # Runs before anything is created, so a failed launch leaves nothing behind.
     # Precedence: an explicit pool name, an explicit opt-out, then the mode.
@@ -82,7 +96,7 @@ settle_state() {
             die "JCODE_SANDBOX_POOL must be letters, digits, '-' or '_' (or 'none')" ;;
     esac
     if [ "$pool" = none ]; then
-        SESSION_KEY="session-$(date +%s)-$$"
+        new_session_state
     elif [ -n "$pool" ]; then
         SESSION_KEY="pool-$pool"
     elif [ "${1:-}" = acp ]; then
@@ -90,7 +104,7 @@ settle_state() {
         # process per worker: pool them unless asked not to.
         SESSION_KEY="pool-acp"
     elif [ "${JCODE_SANDBOX_SESSION:-0}" = 1 ]; then
-        SESSION_KEY="session-$(date +%s)-$$"
+        new_session_state
     fi
     [ -n "$SESSION_KEY" ] || return 0
     STATE="$STATE_BASE/sessions/$SESSION_KEY"
@@ -493,6 +507,24 @@ pool_daemon_up() {
         ! flock -n "$RUN/jcode-daemon.lock" true 2>/dev/null
 }
 
+# The keeper's EXIT trap closes the egress door, and `jcode server stop` returns
+# as soon as it has signalled: measured, 0.03s, while the daemon still held its
+# lock more than a second later. Without this wait the door shuts under a daemon
+# that is still shutting down, which is the opposite of what pool_stop documents
+# ("a daemon that is still being stopped keeps its door while it does"). Bounded,
+# because a wedged daemon must not hold a stop open forever; the caller then
+# warns and the proxy is reaped anyway.
+drain_keeper_daemon() {
+    [ "${KEEPER_MODE:-0}" = 1 ] || return 0
+    pool_daemon_up || return 0
+    for _ in $(seq 1 50); do
+        pool_daemon_up || return 0
+        sleep 0.2
+    done
+    warn "pool ${POOL_NAME:-?}: the daemon is still stopping; closing its door anyway"
+    return 0
+}
+
 # `kill -0` alone is not enough: a keeper that died abruptly leaves its pid
 # file behind, and that number can be a different process by the time a stop
 # runs. The command line has to still be this pool's keeper, and its start time
@@ -630,16 +662,31 @@ pool_stop_proxy() {
     # only pool-specific thing on its command line. The pid part has to be a
     # number: without that, stopping pool "a" would also match the session of pool
     # "a-b", and take its door with it.
-    local p pid sess rest
+    #
+    # The argv is read as NUL-separated tokens rather than flattened into a
+    # string: "--session" then has to be a token of its own, and its value is the
+    # next one, so a path or a flag elsewhere on the command line cannot be
+    # mistaken for it.
+    local p pid arg sess rest egress next_is_session
     for p in /proc/[0-9]*; do
         pid="${p#/proc/}"
         [ -r "$p/cmdline" ] || continue
-        local cmd
-        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null) " || continue
-        case "$cmd" in *jcode-sandbox-egress*) ;; *) continue ;; esac
-        case "$cmd" in *"--session "*) ;; *) continue ;; esac
-        sess="${cmd#*--session }"
-        sess="${sess%% *}"
+        egress=0
+        sess=""
+        next_is_session=0
+        while IFS= read -r -d '' arg; do
+            if [ "$next_is_session" = 1 ]; then
+                sess="$arg"
+                next_is_session=0
+                continue
+            fi
+            case "$arg" in
+                *jcode-sandbox-egress*) egress=1 ;;
+                --session) next_is_session=1 ;;
+            esac
+        done <"$p/cmdline" 2>/dev/null || true
+        [ "$egress" = 1 ] || continue
+        [ -n "$sess" ] || continue
         case "$sess" in "pool-$POOL_NAME-"*) ;; *) continue ;; esac
         rest="${sess#"pool-$POOL_NAME-"}"
         case "$rest" in ''|*[!0-9]*) continue ;; esac
@@ -823,6 +870,10 @@ run_box() {
 
 on_signal() {
     # The exit code says which signal arrived; the EXIT trap does the cleanup.
+    # A keeper owns the pool's door, so it waits for the daemon to finish
+    # stopping first: the cleanup would otherwise close the door on a daemon that
+    # is still draining. Clients have no daemon and skip it.
+    drain_keeper_daemon
     if [ -n "$BOX_PID" ]; then
         kill -TERM "$BOX_PID" 2>/dev/null
     fi
