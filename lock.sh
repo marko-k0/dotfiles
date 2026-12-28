@@ -58,7 +58,11 @@ if [ -z "$MISE_BIN" ]; then
 fi
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# `mise lock` unpacks node into the temporary data dir to resolve the npm tools'
+# dependency sidecars, and a plain `rm -rf` of that tree can lose the race with
+# the tail end of the extraction ("Directory not empty"). Cleanup must never
+# decide the exit status, so retry once and ignore the result either way.
+trap 'rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work" 2>/dev/null; } || true' EXIT
 
 chezmoi execute-template --source "$REPO_DIR" \
     < "$REPO_DIR/private_dot_config/mise/config.toml.tmpl" > "$work/mise.toml"
