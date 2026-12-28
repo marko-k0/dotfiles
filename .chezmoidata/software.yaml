@@ -111,12 +111,8 @@ mise:
     kubectx: "0.11.0"   # kubens is declared separately below
     oh-my-posh: "31.3.0"
     uv: "0.12.23"
-    node: "22.23.5"     # runtime for the agent CLIs below; must be mise-owned:
-                        # debian 24.04 ships node 18, pi needs >=22.19
+    node: "22.23.5"     # runtime for the agent CLIs
     "aqua:rust-lang/rustup": "1.29.4"   # toolchain manager only, no rust version
-    # Agent CLIs the omnigent harnesses shell out to: codex (codex-native) and
-    # pi (pi-native). Rust toolchains come from each repo's rust-toolchain.toml,
-    # so only rustup is pinned here.
     "npm:@openai/codex": "0.160.0"
     "npm:@earendil-works/pi-coding-agent": "1.0.2"
     "aqua:tree-sitter/tree-sitter": "0.27.3"
