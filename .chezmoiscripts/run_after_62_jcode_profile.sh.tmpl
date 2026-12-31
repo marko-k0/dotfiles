@@ -92,6 +92,18 @@ has_array_header() {
     ' "$1"
 }
 
+# has_dotted_table_key <cfg> <table>
+# True when the file already spells any `<table>.` key at the root. That is the
+# same table a `[table]` header would declare, and TOML refuses both at once, so
+# a header must never be appended on top of it. Counts as a user-set shape and
+# leaves the file alone, like the other add-only guards.
+has_dotted_table_key() {
+    awk -v t="$2" "$TOML_HEADER_AWK"'
+        normalize($0) ~ ("^" t "\\.") { found = 1; exit }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
 # set_table_key <cfg> <table> <key> <value>
 # Sets key = value inside an existing table, or appends the table. Returns
 # without touching the file when the key is already there in any shape the
@@ -111,6 +123,11 @@ set_table_key() {
     # An array of tables cannot hold this key, and adding a plain table with the
     # same name would conflict with it.
     if has_array_header "$cfg" "$table"; then
+        return 0
+    fi
+    # A dotted key elsewhere in the table means the table is already declared at
+    # the root; a header appended for this key would be a duplicate declaration.
+    if has_dotted_table_key "$cfg" "$table"; then
         return 0
     fi
     if has_table_header "$cfg" "$table"; then
