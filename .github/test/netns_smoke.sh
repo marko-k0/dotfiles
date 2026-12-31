@@ -179,6 +179,31 @@ else
     note "script(1) not installed; skipped the terminal check"
 fi
 
+# 1b. TMPDIR is inherited by the box and the path it names is not mounted there.
+#    A caller that exports its own scratch directory (jcode does: ~/.jcode/scratch)
+#    used to get a box where mktemp and every tool honouring TMPDIR failed with
+#    "No such file or directory"; k3d broke on exactly that when it wrote its
+#    hosts file. The wrapper points the three names at the box's own /tmp.
+unmapped_tmp=/tmp/unmapped-tmpdir
+rm -rf "$unmapped_tmp"
+mkdir -p "$unmapped_tmp"
+trap 'rm -rf "$WORK" "$unmapped_tmp"' EXIT
+tmp_probe="$(export TMPDIR="$unmapped_tmp" TMP="$unmapped_tmp" TEMP="$unmapped_tmp"
+    box sh -c 'printf "TMPDIR=%s\n" "$TMPDIR"; printf "made=%s\n" "$(mktemp -q)"' 2>&1)" ||
+    fail "could not probe TMPDIR in the box:
+$tmp_probe"
+case "$tmp_probe" in
+    *"TMPDIR=/tmp"*) ;;
+    *) fail "the box kept the caller's unmounted TMPDIR:
+$tmp_probe" ;;
+esac
+case "$tmp_probe" in
+    *"made=/tmp/"*) ;;
+    *) fail "mktemp does not work in the box:
+$tmp_probe" ;;
+esac
+note "TMPDIR points inside the box and mktemp works"
+
 # 2. Around the door. With no route this can only fail, and it is the assertion
 #    that catches an accidental host namespace (where it would succeed).
 code="$(box curl -sS -o /dev/null -w '%{http_code}' --noproxy '*' \

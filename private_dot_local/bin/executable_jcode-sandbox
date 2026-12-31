@@ -475,6 +475,14 @@ sandbox() {
     for name in "${env_names[@]}"; do
         [ -n "${!name:-}" ] && env_args+=(--env "$name=${!name}")
     done
+    # TMPDIR reaches the box by inheritance and its path is not mounted: ai-jail
+    # keeps the name while only $HOME, the workspace and the cache exist, so a
+    # caller whose TMPDIR points anywhere else (measured: jcode's own scratch
+    # directory under ~/.jcode) gets a box where mktemp and every tool that
+    # honours TMPDIR fail with "No such file or directory" - k3d broke on exactly
+    # that when it wrote its hosts file. The box has its own /tmp, so point the
+    # three names there rather than trusting whatever the caller exported.
+    env_args+=(--env TMPDIR=/tmp --env TMP=/tmp --env TEMP=/tmp)
     local run_map=(--rw-map "$RUN")
     if [ "$POOL_MODE" = 1 ] && [ "$KEEPER_MODE" != 1 ]; then
         # A pooled client gets the pool's runtime dir read-only. It can connect to
