@@ -1447,7 +1447,7 @@ url = "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip"
 
 [[tools."npm:@earendil-works/pi-coding-agent"]]
 version = "1.0.2"
-aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.0.2", digest = "sha256:659ed86084be0492ad82c6c4038ccdd46a5ec632d5a7f595219c7f7e78826d72" }
+aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.0.2", digest = "sha256:9e8f24f335a17c039122a6d680e6f36e6ff89cb53db4db75afd3edf9663f5d18" }
 backend = "npm:@earendil-works/pi-coding-agent"
 specifiers = ["1.0.2"]
 
