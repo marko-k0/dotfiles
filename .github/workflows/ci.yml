@@ -180,8 +180,9 @@ jobs:
           done
       - name: "jcode profile hook: every file shape stays valid TOML"
         # The hook edits a file jcode owns. A shape it fails to recognise used
-        # to get a second copy of the table, which is invalid TOML, so each of
-        # these cases asserts the result parses and that a table appears once.
+        # to get a second copy of the table or a duplicate key, which is invalid
+        # TOML, so every case parses the result, checks which keys were added or
+        # left alone, and checks the provider block follows the gateway file.
         run: |
           set -euo pipefail
           hook=/tmp/rendered/run_after_62_jcode_profile.sh
@@ -189,42 +190,72 @@ jobs:
           rm -rf "$work"
           mkdir -p "$work"
           validator='import sys, tomllib
-          path, name, expect = sys.argv[1:4]
+          path, name, cu, ap, headers, gw = sys.argv[1:7]
           raw = open(path, "rb").read().decode()
           data = tomllib.loads(raw)
-          feat = data.get("features") or {}
-          if expect == "inserted":
-              assert feat.get("check_updates") is False, (name, "check_updates", feat)
-              headers = [l for l in raw.splitlines()
-                         if l.lstrip().startswith("[") and "features" in l]
-              assert len(headers) == 1, (name, "headers", headers)
+          feat = data.get("features")
+          # An array of tables is not a table; those cases assert only that the
+          # key is not invented, which the parse above already covers.
+          feat = feat if isinstance(feat, dict) else {}
+
+          def check(label, got, expect):
+              if expect == "absent":
+                  assert got is None, (name, label, got)
+              else:
+                  assert got is (expect == "true"), (name, label, got)
+
+          check("check_updates", feat.get("check_updates"), cu)
+          check("auto_poke", feat.get("auto_poke"), ap)
+          if headers == "one":
+              found = [l for l in raw.splitlines()
+                       if l.lstrip().startswith("[") and "features" in l]
+              assert len(found) == 1, (name, "headers", found)
+          if gw == "yes":
+              assert "litellm" in (data.get("providers") or {}), (name, "providers")
+          else:
+              assert "providers" not in data, (name, "providers", data.get("providers"))
           print("ok", name)'
           run_case() {
-            name="$1"; body="$2"; expect="$3"
+            name="$1"; body="$2"; cu="$3"; ap="$4"; headers="$5"; gw="${6:-yes}"
             home="$work/$name"
-            mkdir -p "$home/.litellm" "$home/.jcode"
-            : > "$home/.litellm/config.yaml"
+            mkdir -p "$home/.jcode"
+            if [ "$gw" = yes ]; then
+              mkdir -p "$home/.litellm"
+              : > "$home/.litellm/config.yaml"
+            fi
             printf "%s" "$body" > "$home/.jcode/config.toml"
             HOME="$home" bash "$hook" > /dev/null
-            python3 -c "$validator" "$home/.jcode/config.toml" "$name" "$expect"
+            python3 -c "$validator" "$home/.jcode/config.toml" \
+              "$name" "$cu" "$ap" "$headers" "$gw"
           }
-          # A trailing comment, spaces inside the brackets and a quoted key are
-          # all the same table; a dotted key and an array of tables already own
-          # the name, so the file is left alone.
+          # A trailing comment, spaces inside the brackets and a quoted header
+          # are all the same table, so both defaults land inside it.
           run_case header-comment "[features] # preferences
           some_flag = true
-          " inserted
+          " false false one
           run_case header-spaces "[ features ]
           align = \"left\"
-          " inserted
+          " false false one
           run_case header-quoted "[\"features\"]
           align = \"left\"
-          " inserted
+          " false false one
+          # A quoted key is the same key to a TOML reader. Appending the bare
+          # spelling would be a duplicate, so the user value stays and only
+          # check_updates is added.
           run_case dotted-key "features.check_updates = true
-          " untouched
+          " true absent any
           run_case array-of-tables "[[features]]
           name = \"x\"
-          " untouched
+          " absent absent any
+          run_case quoted-key "[features]
+          \"auto_poke\" = true
+          " false true one
+          run_case literal-quoted-key "[features]
+          'auto_poke' = true
+          " false true one
+          # No gateway: the feature defaults still apply, the provider block
+          # must not, because it would name a profile nothing serves.
+          run_case no-gateway "" false false one no
       - name: "Machine-gated hook: WARP proxy"
         # The default render above exercises the disabled branch (no chezmoi
         # data). Render the enabled branch too, so a change to the data key or

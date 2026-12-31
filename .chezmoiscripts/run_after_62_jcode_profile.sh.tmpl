@@ -28,7 +28,6 @@ JCODE_CFG="$HOME/.jcode/config.toml"
 has_gateway=1
 if [ ! -f "$HOME/.litellm/config.yaml" ]; then
     has_gateway=0
-    echo "==> [jcode] no local gateway on this machine; skipping the provider profile"
 fi
 PORT="{{ .services.litellm.port }}"
 # A group every machine can answer from. Near and DeepInfra refuse with a 402
@@ -104,13 +103,32 @@ has_dotted_table_key() {
     ' "$1"
 }
 
+# has_table_key <cfg> <key>
+# True when the file sets this key in any spelling a TOML reader honours: bare,
+# quoted (`"key"` or `'key'`), or as the trailing part of a dotted key. The
+# compare runs through normalize(), which strips whitespace and both quote
+# characters, because a plain grep for `^key =` misses the quoted forms and then
+# inserts a duplicate, which is invalid TOML.
+has_table_key() {
+    awk -v k="$2" "$TOML_HEADER_AWK"'
+        {
+            line = normalize($0)
+            if (split(line, parts, "=") >= 2) {
+                lhs = parts[1]
+                if (lhs == k || lhs ~ ("\\." k "$")) { found = 1; exit }
+            }
+        }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
 # set_table_key <cfg> <table> <key> <value>
 # Sets key = value inside an existing table, or appends the table. Returns
 # without touching the file when the key is already there in any shape the
 # reader would honour, which keeps this add-only.
 set_table_key() {
     local cfg="$1" table="$2" key="$3" value="$4" tmp="$1.chezmoi-tmp"
-    if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
+    if has_table_key "$cfg" "$key"; then
         return 0
     fi
     # Dotted key or inline table: the value may already be set without a header.
@@ -171,7 +189,7 @@ fi
 
 # The pin only holds while jcode does not update itself, so this is set even
 # when the profile was already there. A value the user chose is left alone.
-if grep -qE '^[[:space:]]*check_updates[[:space:]]*=' "$JCODE_CFG"; then
+if has_table_key "$JCODE_CFG" check_updates; then
     log "update check already set in ${JCODE_CFG}, leaving it alone"
 else
     set_table_key "$JCODE_CFG" features check_updates false
@@ -182,7 +200,7 @@ fi
 # model to continue whenever a todo is still actionable, which turns one turn
 # into an unbounded series of them; the setting is the host default behind
 # `/poke on` and `/poke off`. Off here, and a value the user chose is left alone.
-if grep -qE '^[[:space:]]*auto_poke[[:space:]]*=' "$JCODE_CFG"; then
+if has_table_key "$JCODE_CFG" auto_poke; then
     log "auto-poke already set in ${JCODE_CFG}, leaving it alone"
 else
     set_table_key "$JCODE_CFG" features auto_poke false
