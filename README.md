@@ -771,9 +771,11 @@ Where the litellm gateway exists (`litellm = true` makes `~/.litellm/config.yaml
 appear), the apply hook `run_after_62_jcode_profile.sh.tmpl` adds what is
 missing to `~/.jcode/config.toml` and leaves everything else alone: jcode
 rewrites that file on its own (model choice, update checks, hotkeys), so it is
-owned by jcode, not chezmoi. The two keys it may add are the
-`[providers.litellm]` block and `[features] check_updates`, each skipped when the
-file already has them.
+owned by jcode, not chezmoi. The keys it may add are the
+`[providers.litellm]` block, `[features] check_updates` and
+`[features] auto_poke`, each skipped when the file already has them. Only the
+provider block is gated on the gateway; the two feature defaults are about jcode
+and apply on a machine with no local model server too.
 
 The gateway does not authenticate, so `api_key` is an empty string. jcode
 refuses a provider with no key field at all, but accepts an empty one, which
@@ -789,6 +791,12 @@ hook sets `[features] check_updates = false` in `~/.jcode/config.toml` for that
 reason, add-only: if you set the key yourself, your value stays. Re-enable it
 there if you want `jcode update` to work on a machine where the pin does not
 matter.
+
+The follow-up loop gets the same treatment. With auto-poke on, jcode keeps asking
+the model to continue whenever a todo is still actionable, so one turn can become
+an unbounded series of them. `[features] auto_poke = false` is the host default
+behind `/poke on` and `/poke off`; it is written add-only like the others, and
+`/poke on` in a session still overrides it for that session.
 
 To bump jcode, change the version in `.chezmoidata/software.yaml`, run
 `./lock.sh`, and `chezmoi apply`. If a machine still has the old

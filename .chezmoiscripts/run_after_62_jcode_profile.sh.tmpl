@@ -4,25 +4,31 @@
 # The provider profile lives in ~/.jcode/config.toml, a file jcode rewrites
 # (model selection, update checks, hotkeys), so this script only ever adds what
 # is missing: an existing [providers.litellm] block wins, and each key it sets is
-# skipped when the file already has it. Deployed only where the gateway exists,
-# using the same gate as the litellm hook (data `litellm = true` makes
-# ~/.litellm/config.yaml appear).
+# skipped when the file already has it. The provider block is deployed only where
+# the gateway exists, using the same gate as the litellm hook (data `litellm =
+# true` makes ~/.litellm/config.yaml appear).
 #
 # The gateway does not authenticate, so `api_key` is an empty string: jcode
 # refuses a provider with no key field at all, but accepts an empty value and
 # never needs a secret here.
 #
-# It also turns the update check off. A release build would otherwise update
-# itself over the mise pin, which is the one thing that breaks a pinned version.
+# It also turns the update check off, since a release build would otherwise
+# update itself over the mise pin, and turns auto-poke off, since a host default
+# of "keep going" makes every actionable todo another model turn.
 set -euo pipefail
 log() { echo "==> [jcode] $*"; }
 
-if [ ! -f "$HOME/.litellm/config.yaml" ]; then
-    echo "==> [jcode] no local gateway on this machine, skipping"
-    exit 0
-fi
-
 JCODE_CFG="$HOME/.jcode/config.toml"
+# The provider profile is deployed only where the gateway exists, using the same
+# gate as the litellm hook (data `litellm = true` makes ~/.litellm/config.yaml
+# appear). The feature defaults below are about jcode rather than about the
+# gateway, so they apply on every machine: an agent that keeps poking itself to
+# continue, or that updates itself over the mise pin, is wrong on a host with no
+# local model server too.
+has_gateway=1
+if [ ! -f "$HOME/.litellm/config.yaml" ]; then
+    has_gateway=0
+fi
 PORT="{{ .services.litellm.port }}"
 # A group every machine can answer from. Near and DeepInfra refuse with a 402
 # when their balance is empty, which makes a fresh apply look broken; another
@@ -85,13 +91,44 @@ has_array_header() {
     ' "$1"
 }
 
+# has_dotted_table_key <cfg> <table>
+# True when the file already spells any `<table>.` key at the root. That is the
+# same table a `[table]` header would declare, and TOML refuses both at once, so
+# a header must never be appended on top of it. Counts as a user-set shape and
+# leaves the file alone, like the other add-only guards.
+has_dotted_table_key() {
+    awk -v t="$2" "$TOML_HEADER_AWK"'
+        normalize($0) ~ ("^" t "\\.") { found = 1; exit }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
+# has_table_key <cfg> <key>
+# True when the file sets this key in any spelling a TOML reader honours: bare,
+# quoted (`"key"` or `'key'`), or as the trailing part of a dotted key. The
+# compare runs through normalize(), which strips whitespace and both quote
+# characters, because a plain grep for `^key =` misses the quoted forms and then
+# inserts a duplicate, which is invalid TOML.
+has_table_key() {
+    awk -v k="$2" "$TOML_HEADER_AWK"'
+        {
+            line = normalize($0)
+            if (split(line, parts, "=") >= 2) {
+                lhs = parts[1]
+                if (lhs == k || lhs ~ ("\\." k "$")) { found = 1; exit }
+            }
+        }
+        END { exit found ? 0 : 1 }
+    ' "$1"
+}
+
 # set_table_key <cfg> <table> <key> <value>
 # Sets key = value inside an existing table, or appends the table. Returns
 # without touching the file when the key is already there in any shape the
 # reader would honour, which keeps this add-only.
 set_table_key() {
     local cfg="$1" table="$2" key="$3" value="$4" tmp="$1.chezmoi-tmp"
-    if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$cfg"; then
+    if has_table_key "$cfg" "$key"; then
         return 0
     fi
     # Dotted key or inline table: the value may already be set without a header.
@@ -104,6 +141,11 @@ set_table_key() {
     # An array of tables cannot hold this key, and adding a plain table with the
     # same name would conflict with it.
     if has_array_header "$cfg" "$table"; then
+        return 0
+    fi
+    # A dotted key elsewhere in the table means the table is already declared at
+    # the root; a header appended for this key would be a duplicate declaration.
+    if has_dotted_table_key "$cfg" "$table"; then
         return 0
     fi
     if has_table_header "$cfg" "$table"; then
@@ -124,7 +166,9 @@ set_table_key() {
     fi
 }
 
-if grep -q '^\[providers\.litellm\]' "$JCODE_CFG"; then
+if [ "$has_gateway" = 0 ]; then
+    log "no local gateway on this machine, leaving the provider profile alone"
+elif grep -q '^\[providers\.litellm\]' "$JCODE_CFG"; then
     log "litellm profile already in ${JCODE_CFG}, leaving it alone"
 else
     set_table_key "$JCODE_CFG" provider default_provider '"litellm"'
@@ -145,9 +189,20 @@ fi
 
 # The pin only holds while jcode does not update itself, so this is set even
 # when the profile was already there. A value the user chose is left alone.
-if grep -qE '^[[:space:]]*check_updates[[:space:]]*=' "$JCODE_CFG"; then
+if has_table_key "$JCODE_CFG" check_updates; then
     log "update check already set in ${JCODE_CFG}, leaving it alone"
 else
     set_table_key "$JCODE_CFG" features check_updates false
     log "update check disabled in ${JCODE_CFG}"
+fi
+
+# Same shape for the follow-up loop. With auto-poke on, jcode keeps asking the
+# model to continue whenever a todo is still actionable, which turns one turn
+# into an unbounded series of them; the setting is the host default behind
+# `/poke on` and `/poke off`. Off here, and a value the user chose is left alone.
+if has_table_key "$JCODE_CFG" auto_poke; then
+    log "auto-poke already set in ${JCODE_CFG}, leaving it alone"
+else
+    set_table_key "$JCODE_CFG" features auto_poke false
+    log "auto-poke disabled in ${JCODE_CFG}"
 fi
