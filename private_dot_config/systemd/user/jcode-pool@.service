@@ -1,0 +1,26 @@
+[Unit]
+# The daemon that serves a pool of sandboxed clients. It executes tool calls in
+# the namespace it was started in, so it must not belong to a session: a session
+# ends and takes every other client's daemon with it. Under systemd it belongs to
+# the user manager instead, which restarts it and outlives every login.
+Description=jcode sandbox pool %i (daemon in its own namespace)
+# No After=default.target here: [Install] already wants this service, so asking
+# to be ordered after the same target is a cycle, and systemd breaks cycles by
+# dropping a job - which can leave an enabled pool not started at login.
+
+[Service]
+Type=simple
+# `pool run` is the keeper: it starts the daemon, waits for it to die, and starts
+# it again, all inside one box, so a daemon crash recovers without a client. The
+# wrapper refuses a working directory outside the sandbox workspace, hence the
+# WorkingDirectory.
+WorkingDirectory=%h/Dev
+ExecStart=%h/.local/bin/jcode-sandbox pool run %i
+Restart=always
+RestartSec=1
+# Stopping the unit has to take the box with it, or a stopped pool still answers.
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

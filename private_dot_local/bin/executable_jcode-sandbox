@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run jcode inside a bwrap sandbox.
+# Run jcode inside an ai-jail sandbox.
 #
 # jcode runs tools in whichever process owns the agent: `jcode run` builds an
 # in-process agent, an interactive session uses the daemon, and an ACP client
@@ -11,14 +11,23 @@
 #   jcode-sandbox acp ...          # ACP adapter for omnigent
 #   jcode-sandbox run "..."        # one-shot; the agent is in this process
 #   jcode-sandbox --status         # what the sandbox can see
+#   jcode-sandbox --exec CMD ...   # run one command in the box (no jcode)
 #
-# What it can reach:
+# The box itself is ai-jail's: namespaces, the tmpfs $HOME, the forwarded ports,
+# and Landlock, seccomp and rlimits around the command. This script owns what
+# ai-jail does not: jcode's state, and the one thing that leaves the box.
+#
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
-#   - the toolchain, read-only, for each of ~/.local/bin, ~/.local/share/mise
-#     and ~/.gitconfig that exists
-#   - its own state, read-write (sessions, socket), separate from ~/.jcode
+#   - the toolchain, read-only: ~/.local/bin, ~/.local/share/mise (installs and
+#     shims) and ~/.config/mise (the pins those shims read), plus ~/.gitconfig,
+#     whichever exist
+#   - its own state, read-write (sessions, socket), separate from ~/.jcode. An
+#     interactive session shares that state across launches so --resume works; an
+#     ACP client gets its own, because a daemon runs tool calls in the namespace
+#     it was started in and two boxes on one daemon means the later session's
+#     tools run in the earlier one's box
 #   - a host cache directory as ~/.cache, which it cannot rename
-#   - ~/.jcode/config.toml, read-only, for the providers and models you already
+#   - a copy of ~/.jcode/config.toml, for the providers and models you already
 #     configured (provider keys in it are not passed through the environment)
 #   - /usr, /etc, /dev, /proc
 # Everything else in $HOME is an empty tmpfs: no ~/.ssh, no ~/.config/jcode env
@@ -27,15 +36,81 @@
 # not travel into the sandbox; name what you need in
 # JCODE_SANDBOX_ENV_PASSTHROUGH.
 #
-# The network is shared on purpose: the agent has to reach the model gateway.
-# This sandbox contains writes, file reads and inherited environment, not egress.
-# See the README for what that does and does not buy.
+# The network is a namespace of its own, with no address, no route and no
+# resolver, and one forwarded port per door:
+#   - 127.0.0.1:4000, the model gateway, so the agent can still think
+#   - a port chosen for this launch, a CONNECT-only proxy whose allowlist and
+#     address checks are what the internet means here (see
+#     jcode-sandbox-egress), handed to the session as HTTPS_PROXY
+#   - any extra door named in JCODE_SANDBOX_DOORS (name=port), forwarded the
+#     same way, which is how a keyed API gateway is added without widening
+#     anything
+# JCODE_SANDBOX_NETWORK=shared puts the sandbox back in the host namespace,
+# where every loopback service is reachable again; it exists for the debugging
+# case "is the sandbox or the network in the way", not as a normal mode.
 set -euo pipefail
 
 WORKSPACE="${JCODE_SANDBOX_WORKSPACE:-$HOME/Dev}"
-STATE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+STATE_BASE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox}"
+# Interactive sessions share state on purpose: that is what makes --resume and
+# history work across launches, and one user wants one daemon. Concurrent ACP
+# clients do not share it. A daemon executes tool calls in the process tree and
+# namespace it was started in, so a daemon shared between boxes means the second
+# session's tools run inside the first session's box, with its workspace,
+# allowlist and doors - and when the first session exits, the second loses its
+# daemon mid-turn. So the key comes from the invocation, not from the user:
+#
+#   jcode-sandbox                 -> $STATE_BASE                shared, kept
+#   jcode-sandbox acp ...         -> $STATE_BASE/sessions/pool-acp        one pool, kept
+#   JCODE_SANDBOX_POOL=<name>     -> $STATE_BASE/sessions/pool-<name>     one pool, kept
+#   JCODE_SANDBOX_POOL=none       -> $STATE_BASE/sessions/session-<id>    per client, removed
+#   JCODE_SANDBOX_SESSION=1       -> the per-client form, for any mode
+#
+# A pool is one daemon and therefore one box for tool calls. The first client to
+# start it owns it, so its lifetime is that launch's: the pool is the cheap form,
+# not the isolated one.
+STATE="$STATE_BASE"
+SESSION_KEY=""
 JHOME="$STATE/home"
 RUN="$STATE/run"
+# A per-client state directory is named by mktemp rather than
+# "session-<seconds>-<pid>": a pid can be reused within the same second after a
+# crash, and the directory of the launch that crashed is only pruned by the next
+# one, so the two would share a home and fight over the session lock. mktemp also
+# creates the directory, so nothing has to guess whether a name is free.
+new_session_state() {
+    mkdir -p "$STATE_BASE/sessions" ||
+        die "could not create $STATE_BASE/sessions"
+    chmod 0700 "$STATE_BASE" "$STATE_BASE/sessions" 2>/dev/null || true
+    local dir
+    dir="$(mktemp -d "$STATE_BASE/sessions/session-XXXXXXXX")" ||
+        die "could not create a session state directory under $STATE_BASE/sessions"
+    SESSION_KEY="${dir##*/}"
+}
+settle_state() {
+    # Runs before anything is created, so a failed launch leaves nothing behind.
+    # Precedence: an explicit pool name, an explicit opt-out, then the mode.
+    local pool="${JCODE_SANDBOX_POOL:-}"
+    case "$pool" in
+        *[!A-Za-z0-9_-]*)
+            die "JCODE_SANDBOX_POOL must be letters, digits, '-' or '_' (or 'none')" ;;
+    esac
+    if [ "$pool" = none ]; then
+        new_session_state
+    elif [ -n "$pool" ]; then
+        SESSION_KEY="pool-$pool"
+    elif [ "${1:-}" = acp ]; then
+        # Every ACP client is a worker in some run, and a daemon per worker is a
+        # process per worker: pool them unless asked not to.
+        SESSION_KEY="pool-acp"
+    elif [ "${JCODE_SANDBOX_SESSION:-0}" = 1 ]; then
+        new_session_state
+    fi
+    [ -n "$SESSION_KEY" ] || return 0
+    STATE="$STATE_BASE/sessions/$SESSION_KEY"
+    JHOME="$STATE/home"
+    RUN="$STATE/run"
+}
 # Language caches live outside $STATE on purpose. $STATE is mounted read-write
 # inside the sandbox, so anything under it can be replaced by a session, and a
 # symlink left at a bind source makes the next launch mount whatever it points
@@ -43,138 +118,1008 @@ RUN="$STATE/run"
 # ~/.cache). A directory the sandbox cannot reach cannot be swapped that way;
 # the wrapper still refuses symlinks as defence in depth.
 CACHE="${JCODE_SANDBOX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/jcode-sandbox}"
-# The tmpfs that hides $HOME holds no copy of it (it starts empty), but what a
+# The tmpfs that hides $HOME holds no copy of it (it starts empty), and what a
 # tool writes there costs RAM: language caches go to $CACHE on disk, outside the
-# sandbox-writable state, and the rest is capped so a runaway write fails with
-# ENOSPC instead of eating half the machine's memory.
-HOME_TMPFS_BYTES="$(numfmt --from=iec "${JCODE_SANDBOX_HOME_SIZE:-512M}")"
+# sandbox-writable state, and that is the only part of ~/.cache that persists.
+# ai-jail owns the tmpfs itself and offers no size for it, so a runaway write in
+# $HOME is bounded by half of RAM (bwrap's default) rather than by this script.
+
+# Network policy.
+NETWORK="${JCODE_SANDBOX_NETWORK:-isolated}"
+case "$NETWORK" in
+    isolated|shared) ;;
+    *) printf 'jcode-sandbox: JCODE_SANDBOX_NETWORK is %s; expected isolated or shared\n' "$NETWORK" >&2
+       exit 1 ;;
+esac
+# Logs the host writes live outside $STATE for the same reason the cache does:
+# $STATE is writable inside the sandbox, so a session there can replace a log
+# with a symlink and the next launch's redirect would truncate whatever it
+# points at. A directory the sandbox is never given cannot be prepared that way.
+LOGDIR="${JCODE_SANDBOX_LOGDIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox-logs}"
+ALLOWLIST="${JCODE_SANDBOX_ALLOWLIST:-${XDG_CONFIG_HOME:-$HOME/.config}/jcode-sandbox/allowlist}"
+EGRESS_PROXY="${JCODE_SANDBOX_EGRESS:-$HOME/.local/bin/jcode-sandbox-egress}"
+# Extra doors, "name=port" separated by commas, e.g. api=8095 for a keyed API
+# gateway. Each becomes a socket and a loopback listener on the same port; the
+# gateway keeps its own credentials, so the sandbox never holds one.
+DOORS="${JCODE_SANDBOX_DOORS:-}"
 
 die() { printf 'jcode-sandbox: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'jcode-sandbox: %s\n' "$*" >&2; }
 
 # Resolve the real binary, not a launcher. mise shims are symlinks to mise
-# itself, so `readlink -f` on one would hand bwrap `mise` and jcode's flags
+# itself, so `readlink -f` on one would hand the box `mise` and jcode's flags
 # would be rejected; in that case ask mise for the installed path. The pinned
 # tool is installed by the mise hook, so this is the normal path once jcode is
 # in software.yaml. JCODE_SANDBOX_BIN overrides resolution (scratch installs).
-resolve_jcode() {
-    local candidate
-    if [ -n "${JCODE_SANDBOX_BIN:-}" ]; then
-        readlink -f "$JCODE_SANDBOX_BIN"
+resolve_tool() {
+    local override="$1" name="$2" candidate
+    if [ -n "$override" ]; then
+        readlink -f "$override"
         return 0
     fi
-    candidate="$(command -v jcode || true)"
+    candidate="$(command -v "$name" || true)"
     if [ -n "$candidate" ] && [ "$(basename "$(readlink -f "$candidate")")" = mise ]; then
-        candidate="$(mise which jcode 2>/dev/null | tail -1)"
+        candidate="$(mise which "$name" 2>/dev/null | tail -1)"
+    fi
+    # A tool declared with a backend prefix (`http:ai-jail`, `aqua:o/r`) has no
+    # bare-name shim, so `mise which <name>` fails and the shim it leaves behind
+    # errors when run. Look in the install tree instead, newest version last.
+    if [ -z "$candidate" ]; then
+        candidate="$(find "${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs" \
+            -maxdepth 3 -type f -name "$name" 2>/dev/null | sort -V | tail -1)"
     fi
     if [ -n "$candidate" ]; then
         readlink -f "$candidate"
     fi
 }
-JCODE_BIN="$(resolve_jcode)"
-[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] ||
-    die "jcode not found (mise installs the pinned version: chezmoi apply)"
-JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+
+# Resolved but not required: `--exec` runs a plain command in the box, and
+# that has to work where jcode is not installed (the CI smoke test).
+JCODE_BIN="$(resolve_tool "${JCODE_SANDBOX_BIN:-}" jcode || true)"
+[ -n "$JCODE_BIN" ] && [ -x "$JCODE_BIN" ] || JCODE_BIN=""
+JCODE_DIR=""
+BOX_MAPS=()
+if [ -n "$JCODE_BIN" ]; then
+    JCODE_DIR="$(cd "$(dirname "$JCODE_BIN")" && pwd)"
+    # Only when it is not already covered. A second map of a path that is
+    # already mapped, particularly a read-only one over a writable one, makes
+    # ai-jail announce that it is ignoring the writable map, which is true but
+    # alarming: a jcode installed in the workspace or in the mise tree is
+    # reachable through the map it already has.
+    case "$JCODE_DIR/" in
+        "$WORKSPACE"/*|"$HOME/.local/share/mise"/*|"$HOME/.local/bin"/*) ;;
+        *) BOX_MAPS+=(--map "$JCODE_DIR") ;;
+    esac
+fi
 [ -d "$WORKSPACE" ] || die "workspace $WORKSPACE does not exist"
 
+# ai-jail carries the whole box: the namespaces, the tmpfs $HOME, the forwarded
+# ports, and Landlock, seccomp and rlimits. It is resolved the same way as
+# jcode, because a mise shim is not a binary this can hand a command to.
+AI_JAIL_BIN="$(resolve_tool "${JCODE_SANDBOX_AI_JAIL:-}" ai-jail || true)"
+[ -n "$AI_JAIL_BIN" ] && [ -x "$AI_JAIL_BIN" ] ||
+    AI_JAIL_BIN=""
+if [ -z "$AI_JAIL_BIN" ]; then
+    # Only --status reports without a box, so this is not fatal until a session
+    # is actually started: `jcode-sandbox --status` on a bare machine is a
+    # question worth answering.
+    AI_JAIL_MISSING=1
+else
+    AI_JAIL_MISSING=0
+fi
+if [ "$NETWORK" = "isolated" ]; then
+    [ -x "$EGRESS_PROXY" ] ||
+        die "egress proxy $EGRESS_PROXY missing (chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
+fi
+
 # Mounts that only exist on some machines must not abort every session.
-OPTIONAL_RO=()
+OPTIONAL_MAPS=()
 if [ -e "$HOME/.gitconfig" ]; then
-    OPTIONAL_RO+=(--ro-bind "$HOME/.gitconfig" "$HOME/.gitconfig")
+    OPTIONAL_MAPS+=(--map "$HOME/.gitconfig")
+fi
+# gh credentials, when the host has any: read-only, so `gh` and `git` over https
+# authenticate as the host user inside the box. This is the same trade ai-jail
+# makes with `--github`, and the honest reading of it is that the token is
+# readable by anything in the session: scope the login (a fine-grained PAT, or a
+# token from `gh auth login --scopes`) rather than treating it as a boundary.
+# A host that keeps the token in a keyring and not in hosts.yml gets a `gh` that
+# is installed but unauthenticated, which is the failure that looks like a bug.
+if [ -e "$HOME/.config/gh" ]; then
+    OPTIONAL_MAPS+=(--map "$HOME/.config/gh")
 fi
 # The toolchain mounts are optional for the same reason: a home without them (a
-# minimal box, or a scratch HOME in a test) must not become a bwrap abort.
-for d in "$HOME/.local/bin" "$HOME/.local/share/mise"; do
+# minimal box, or a scratch HOME in a test) must not become a launch failure.
+#
+# ~/.config/mise is what makes the shims honour the pins. Without it a shim falls
+# back to whatever version happens to be installed (mise's own resolution), so
+# `mise which node` reports "not currently active" and a sandboxed `node` or
+# `kubectl` silently runs a different version than the host. With it the sandbox
+# reads the same config.toml and lock as the host. Read-only, like the rest of
+# the toolchain: the pins are the host's, not the session's.
+for d in "$HOME/.local/bin" "$HOME/.local/share/mise" "$HOME/.config/mise"; do
     if [ -e "$d" ]; then
-        OPTIONAL_RO+=(--ro-bind "$d" "$d")
+        OPTIONAL_MAPS+=(--map "$d")
     fi
 done
-# Providers come from the host's config.toml when it exists. A machine that has
-# never run jcode has none yet, and bwrap aborts on a missing bind source. This
-# one is expanded after the $STATE bind: a later mount over a parent path would
-# shadow an earlier one, leaving the empty placeholder visible instead.
-CONFIG_RO=()
-if [ -r "$HOME/.jcode/config.toml" ]; then
-    CONFIG_RO+=(--ro-bind "$HOME/.jcode/config.toml" "$JHOME/config.toml")
-fi
+# The host-side processes serving the session.
+HOST_PIDS=()
+# The loopback port the egress proxy listens on, chosen per launch: a fixed port
+# would let only one sandbox run at a time.
+PROXY_PORT=""
+# The proxy's own log. It is per launch and created exclusively because an
+# earlier launch's proxy may still be alive for a moment after its cleanup, and
+# a shared, truncated file lets that older process write at its old offset: a
+# launch then reads a port nobody is listening on.
+PROXY_LOG=""
+
+net_down() {
+    local status="${1:-0}"
+    # A trap has to run every line: a process that is already gone makes `kill`
+    # fail, and under `set -e` that used to abort the cleanup halfway.
+    set +e
+    local pid
+    for pid in "${HOST_PIDS[@]:-}"; do
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+    done
+    HOST_PIDS=()
+    PROXY_PORT=""
+    # A failed launch keeps its log, because that is the only record of why.
+    if [ -n "$PROXY_LOG" ] && [ -f "$PROXY_LOG" ] && [ "$status" = 0 ]; then
+        rm -f "$PROXY_LOG"
+    elif [ -n "$PROXY_LOG" ]; then
+        printf 'jcode-sandbox: proxy log kept at %s\n' "$PROXY_LOG" >&2
+    fi
+    PROXY_LOG=""
+    # A per-client state directory belongs to this launch and dies with it: the
+    # daemon inside the box is already gone by now, so nothing else holds it.
+    # Only the pattern this script makes is removed, never a pooled or shared one.
+    case "$STATE" in
+        "$STATE_BASE"/sessions/session-*) [ -d "$STATE" ] && rm -rf "$STATE" ;;
+    esac
+    return 0
+}
+
+# Doors. The port is both the host loopback port and the port it appears as
+# inside, because ai-jail forwards a port under its own number; the name is only
+# here for the validation rules (a name, unique, not the gateway's).
+DOOR_NAMES=()
+DOOR_PORTS=()
+
+net_up() {
+    local spec specs name port waited proxy_args=()
+    DOOR_PORTS=(4000)
+    DOOR_NAMES=(llm)
+    if [ -n "$DOORS" ]; then
+        IFS=',' read -ra specs <<< "$DOORS"
+        for spec in "${specs[@]}"; do
+            name="${spec%%=*}"
+            port="${spec##*=}"
+            if [ -z "$name" ] || [ -z "$port" ] || [ "$name" = "$spec" ]; then
+                die "JCODE_SANDBOX_DOORS entry '$spec' is not name=port"
+            fi
+            case "$port" in
+                *[!0-9]*) die "JCODE_SANDBOX_DOORS entry '$spec' has a non-numeric port" ;;
+            esac
+            case "$name" in
+                *[!A-Za-z0-9_-]*)
+                    die "JCODE_SANDBOX_DOORS name '$name' must be letters, digits, '-' or '_'" ;;
+                llm)
+                    die "JCODE_SANDBOX_DOORS name '$name' is reserved for the model gateway" ;;
+            esac
+            if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+                die "JCODE_SANDBOX_DOORS entry '$spec' has a port outside 1-65535"
+            fi
+            case " ${DOOR_NAMES[*]} " in
+                *" $name "*) die "JCODE_SANDBOX_DOORS names '$name' twice" ;;
+            esac
+            case " ${DOOR_PORTS[*]} " in
+                *" $port "*) die "JCODE_SANDBOX_DOORS uses port $port twice" ;;
+            esac
+            DOOR_NAMES+=("$name")
+            DOOR_PORTS+=("$port")
+        done
+    fi
+
+    # The egress door is the proxy itself, on a loopback port the kernel picks:
+    # concurrent sessions cannot then collide on a fixed one, and a port already
+    # taken is chosen around instead of failing the launch. ai-jail forwards that
+    # port into the namespace, so the proxy is the only way out.
+    #
+    # The proxy reports the port it bound, and that line is where it comes from:
+    # the value is not guessed, and no probe connection is made (a probe would
+    # reach the proxy as a malformed request and land in its audit log).
+    PROXY_LOG="$(mktemp "$LOGDIR/net-proxy.XXXXXXXX.log")" ||
+        die "could not create a log under $LOGDIR"
+    # 8 and 9 are this launch's locks (see prepare_state and the keeper
+    # dispatch); the proxy outlives a SIGKILLed wrapper, so it must not hold them.
+    #
+    # Its own lifetime is decided by whose box it serves. A session's box dies with
+    # the wrapper (`--die-with-parent`), so the proxy goes with it too, and a
+    # SIGKILL cannot leave a listener behind. A keeper's box does not die with the
+    # keeper - that is what lets the next launch adopt the daemon - so its proxy
+    # stays until `pool stop` reaps it, or the daemon it serves would lose the
+    # internet the moment its keeper was killed.
+    proxy_args=()
+    if [ "$KEEPER_MODE" != 1 ]; then
+        proxy_args+=(--exit-with-parent)
+    fi
+    "$EGRESS_PROXY" \
+        --listen 127.0.0.1:0 \
+        --allowlist "$ALLOWLIST" \
+        --log "$LOGDIR/net-egress.log" \
+        --session "$(basename "$STATE")-$$" \
+        "${proxy_args[@]}" \
+        >"$PROXY_LOG" 2>&1 8>&- 9>&- &
+    HOST_PIDS+=("$!")
+    waited=0
+    while [ "$waited" -lt 200 ]; do
+        PROXY_PORT="$(sed -n 's/^egress proxy on 127\.0\.0\.1:\([0-9][0-9]*\): .*/\1/p' \
+            "$PROXY_LOG" 2>/dev/null | tail -1)"
+        [ -n "$PROXY_PORT" ] && return 0
+        # A proxy that died (port exhausted, bad allowlist) is reported now
+        # rather than waited for.
+        kill -0 "${HOST_PIDS[0]}" 2>/dev/null || break
+        sleep 0.05
+        waited=$((waited + 1))
+    done
+    die "the egress proxy did not come up (see $PROXY_LOG)"
+}
+
+# The box is ai-jail's, with the per-launch policy spelled out here rather than
+# read from its config: a session must not depend on chezmoi having applied one,
+# and the flags below are what `--dry-run` was read for.
+#
+# `--lockdown` is deliberately not used: it silently drops both `--env` and every
+# `--map` (measured - the launch succeeds and the mounts simply are not there),
+# which is everything this wrapper has to add. The passthroughs it would close
+# (display, gpu, docker, ssh, tailscale, systemd bus, host shm, cloud configs)
+# are off by default anyway, and `--private-home` plus `--no-agent-state` plus
+# `--no-toolchains --no-mise` are what keep the home the box's own.
+#
+# Runs inside the box, as PID 1's child, and execs the real command once every
+# forwarded port has a listener. POSIX sh and no bashisms: the box's /bin/sh is
+# whatever the distribution ships.
+# shellcheck disable=SC2016  # this is the box's script, not this shell's
+WAITER='i=0
+while [ "$i" -lt 200 ]; do
+    missing=""
+    for port in $JCODE_SANDBOX_WAIT_PORTS; do
+        hex=$(printf "%04X" "$port")
+        up=0
+        for f in /proc/net/tcp /proc/net/tcp6; do
+            [ -r "$f" ] || continue
+            if awk -v p="$hex" "NR > 1 { split(\$2, a, \":\"); if (a[2] == p && \$4 == \"0A\") found = 1 } END { exit !found }" "$f"; then
+                up=1
+                break
+            fi
+        done
+        [ "$up" = 1 ] || missing="$missing $port"
+    done
+    [ -z "$missing" ] && exec "$@"
+    i=$((i + 1))
+    sleep 0.05
+done
+printf "jcode-sandbox: the forwarded ports never listened:%s\n" "$missing" >&2
+exit 1'
+
+# `--exec` keeps the real terminal: the PTY proxy would sit between the agent
+# and its escape sequences for no gain, and the status bar is redundant next to
+# jcode's own. ai-jail refuses `--exec` when stdout is a terminal unless the
+# terminal is passed through too, and it keys on stdout rather than stdin, so
+# the flag is unconditional: an interactive launch has one, and a launch without
+# one gets the same argv either way. Without it `jcode` and `--status` failed
+# outright in a terminal while every piped run passed.
 
 sandbox() {
     local env_args=(
-        --setenv HOME "$HOME"
-        --setenv PATH "$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
-        --setenv TERM "${TERM:-dumb}"
-        --setenv JCODE_HOME "$JHOME"
-        --setenv JCODE_RUNTIME_DIR "$RUN"
+        --env "PATH=$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
+        --env "TERM=${TERM:-dumb}"
+        --env "JCODE_HOME=$JHOME"
+        --env "JCODE_RUNTIME_DIR=$RUN"
     )
-    # Cleared environment: the sandbox gets only the names listed here, so an
+    local net_args=()
+    # The waiter exists for the forwarded ports. With no namespace there are none,
+    # so the command is exec'd directly rather than through a shell that would
+    # walk an empty port list first.
+    local run_argv=(-- /bin/sh -c "$WAITER" jcode-sandbox)
+    if [ "$NETWORK" = "isolated" ]; then
+        # Proxy settings reach only the one door that is a proxy. litellm and
+        # any extra door are dialled directly on loopback, which NO_PROXY keeps
+        # out of the proxy and its audit log.
+        env_args+=(
+            --env "HTTPS_PROXY=http://127.0.0.1:$PROXY_PORT"
+            --env "HTTP_PROXY=http://127.0.0.1:$PROXY_PORT"
+            --env "NO_PROXY=127.0.0.1,localhost,::1"
+            --env "no_proxy=127.0.0.1,localhost,::1"
+        )
+        net_args=(--no-network)
+        local port
+        for port in "${DOOR_PORTS[@]}"; do
+            net_args+=(--forward-port "$port")
+        done
+        net_args+=(--forward-port "$PROXY_PORT")
+        # The in-box end of a forwarded port is a relay ai-jail starts inside
+        # the namespace, and it is not always listening by the time the command
+        # runs (measured: a client that dials at once got connection refused in
+        # about a third of launches, so the proxy never saw the request and
+        # nothing appeared in its audit log). The command is started through a
+        # waiter for that reason, which polls /proc rather than connecting: a
+        # probe would reach the proxy as a malformed request and land in its
+        # audit log.
+        env_args+=(--env "JCODE_SANDBOX_WAIT_PORTS=${DOOR_PORTS[*]} $PROXY_PORT")
+    else
+        net_args=(--network)
+        run_argv=(--)
+    fi
+    # Cleared environment: the box gets only the names listed here, so an
     # exported key from ~/.config/fish/secrets.fish cannot be read by a tool.
+    # The extra names are validated first: they are expanded as ${!name}, and
+    # neither globbing nor a name that is not an identifier is acceptable there.
+    local env_names=(LANG LC_ALL TZ)
+    local raw_name
+    if [ -n "${JCODE_SANDBOX_ENV_PASSTHROUGH:-}" ]; then
+        local extra=()
+        read -ra extra <<< "$JCODE_SANDBOX_ENV_PASSTHROUGH"
+        for raw_name in "${extra[@]}"; do
+            case "$raw_name" in
+                [A-Za-z_]*) ;;
+                *) die "JCODE_SANDBOX_ENV_PASSTHROUGH entry '$raw_name' is not a variable name" ;;
+            esac
+            case "$raw_name" in
+                *[!A-Za-z0-9_]*) die "JCODE_SANDBOX_ENV_PASSTHROUGH entry '$raw_name' is not a variable name" ;;
+            esac
+            env_names+=("$raw_name")
+        done
+    fi
     local name
-    for name in LANG LC_ALL TZ ${JCODE_SANDBOX_ENV_PASSTHROUGH:-}; do
-        [ -n "${!name:-}" ] && env_args+=(--setenv "$name" "${!name}")
+    for name in "${env_names[@]}"; do
+        [ -n "${!name:-}" ] && env_args+=(--env "$name=${!name}")
     done
-    bwrap \
-        --clearenv \
+    # TMPDIR reaches the box by inheritance and its path is not mounted: ai-jail
+    # keeps the name while only $HOME, the workspace and the cache exist, so a
+    # caller whose TMPDIR points anywhere else (measured: jcode's own scratch
+    # directory under ~/.jcode) gets a box where mktemp and every tool that
+    # honours TMPDIR fail with "No such file or directory" - k3d broke on exactly
+    # that when it wrote its hosts file. The box has its own /tmp, so point the
+    # three names there rather than trusting whatever the caller exported.
+    env_args+=(--env TMPDIR=/tmp --env TMP=/tmp --env TEMP=/tmp)
+    local run_map=(--rw-map "$RUN")
+    if [ "$POOL_MODE" = 1 ] && [ "$KEEPER_MODE" != 1 ]; then
+        # A pooled client gets the pool's runtime dir read-only. It can connect to
+        # the daemon and it cannot create a socket of its own, so a pool that is
+        # down fails closed instead of quietly handing the daemon to whichever
+        # session noticed first.
+        run_map=(--map "$RUN")
+    fi
+    "$AI_JAIL_BIN" \
+        --exec --terminal-passthrough --no-status-bar \
+        --no-audit-log --no-save-config --no-hide-config \
+        --no-toolchains --no-mise --private-home --no-agent-state \
+        --rw-map "$WORKSPACE" \
+        --rw-map "$JHOME" \
+        "${run_map[@]}" \
+        --rw-map "$CACHE:$HOME/.cache" \
+        "${OPTIONAL_MAPS[@]}" \
+        "${BOX_MAPS[@]}" \
         "${env_args[@]}" \
-        --ro-bind /usr /usr \
-        --ro-bind /etc /etc \
-        --symlink usr/bin /bin \
-        --symlink usr/lib /lib \
-        --symlink usr/lib64 /lib64 \
-        --symlink usr/sbin /sbin \
-        --dev /dev \
-        --proc /proc \
-        --tmpfs /tmp \
-        --tmpfs /run \
-        --size "$HOME_TMPFS_BYTES" \
-        --tmpfs "$HOME" \
-        --bind "$CACHE" "$HOME/.cache" \
-        "${OPTIONAL_RO[@]}" \
-        --ro-bind "$JCODE_DIR" "$JCODE_DIR" \
-        --bind "$STATE" "$STATE" \
-        "${CONFIG_RO[@]}" \
-        --bind "$WORKSPACE" "$WORKSPACE" \
-        --chdir "$PWD" \
-        --unshare-pid --unshare-uts --unshare-ipc --die-with-parent \
-        -- "$@"
+        "${net_args[@]}" \
+        "${run_argv[@]}" "$@"
+}
+
+# --- pool ownership --------------------------------------------------------
+# jcode holds run/jcode-daemon.lock for the daemon's lifetime, so a lock that can
+# be taken means no daemon is running. That is the only liveness signal it
+# offers, and it survives a stale socket file left by a crash.
+pool_daemon_up() {
+    [ -f "$RUN/jcode-daemon.lock" ] && [ -S "$RUN/jcode.sock" ] &&
+        ! flock -n "$RUN/jcode-daemon.lock" true 2>/dev/null
+}
+
+# The keeper's EXIT trap closes the egress door, and `jcode server stop` returns
+# as soon as it has signalled: measured, 0.03s, while the daemon still held its
+# lock more than a second later. Without this wait the door shuts under a daemon
+# that is still shutting down, which is the opposite of what pool_stop documents
+# ("a daemon that is still being stopped keeps its door while it does"). Bounded,
+# because a wedged daemon must not hold a stop open forever; the caller then
+# warns and the proxy is reaped anyway.
+drain_keeper_daemon() {
+    [ "${KEEPER_MODE:-0}" = 1 ] || return 0
+    pool_daemon_up || return 0
+    for _ in $(seq 1 50); do
+        pool_daemon_up || return 0
+        sleep 0.2
+    done
+    warn "pool ${POOL_NAME:-?}: the daemon is still stopping; closing its door anyway"
+    return 0
+}
+
+# `kill -0` alone is not enough: a keeper that died abruptly leaves its pid
+# file behind, and that number can be a different process by the time a stop
+# runs. The command line has to still be this pool's keeper, and its start time
+# has to be the one recorded when it took the pool over, because a pid that was
+# reused has a different start time even when it happens to look similar.
+proc_starttime() {
+    # Field 22 of /proc/<pid>/stat, counted from after the parenthesised command
+    # name: that name can contain spaces and parentheses, so `awk '{print $22}'`
+    # on the raw line is wrong.
+    local stat
+    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+    stat="${stat##*\) }"
+    # shellcheck disable=SC2086  # the fields are the point
+    set -- $stat
+    printf '%s\n' "${20:-}"
+}
+
+pool_owner_matches() {
+    local pid="$1" cmd since
+    [ -n "$pid" ] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    since="$(cat "$STATE/owner.since" 2>/dev/null)" || since=""
+    if [ -n "$since" ]; then
+        [ "$(proc_starttime "$pid")" = "$since" ] || return 1
+    fi
+    cmd="$( { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null)" || return 1
+    case "$cmd" in *"pool run $POOL_NAME "*) ;; *) return 1 ;; esac
+    case "$cmd" in *jcode-sandbox*) return 0 ;; esac
+    return 1
+}
+
+pool_owner_up() {
+    pool_owner_matches "$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+}
+
+# A keeper started by `jcode-pool@.service` is restarted by its unit a second
+# after it is killed, so stopping it by pid is a lie: the pool comes back. The
+# unit is what has to be stopped, and this is how the wrapper knows.
+pool_owner_is_unit() {
+    local pid="$1" cgroup
+    [ -n "$pid" ] || return 1
+    cgroup="$(cat "/proc/$pid/cgroup" 2>/dev/null)" || return 1
+    case "$cgroup" in
+        *"jcode-pool@${POOL_NAME}.service"*) return 0 ;;
+    esac
+    return 1
+}
+
+pool_wait() {
+    for _ in $(seq 1 75); do
+        pool_daemon_up && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# A freshly spawned keeper needs a moment before it has a pid file of its own, so
+# callers that compare pids have to wait for it rather than read the old one.
+pool_wait_owned() {
+    for _ in $(seq 1 75); do
+        pool_owner_up && pool_daemon_up && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+pool_ensure() {
+    local fd
+    mkdir -p "$STATE"
+    # Two clients starting at once must not both launch a keeper.
+    exec {fd}>"$STATE/owner.lock" || die "pool: cannot open $STATE/owner.lock"
+    if ! flock -w 20 "$fd"; then
+        exec {fd}>&-
+        die "pool $POOL_NAME: another launch is starting it"
+    fi
+    if pool_owner_up && pool_daemon_up; then
+        exec {fd}>&-
+        return 0
+    fi
+    local spawned=0
+    if ! pool_owner_up; then
+        : >"$STATE/owner.log"
+        # Detached and in its own session: no terminal signal and no parent death
+        # takes the keeper down, which is the point of not letting a session own
+        # the daemon. The keeper writes its own pid once it is up.
+        (
+            cd "$WORKSPACE" || exit 1
+            # The keeper must not inherit the lock it is being started under, or
+            # a killed keeper would leave the pool locked out through its child.
+            exec {fd}>&-
+            JCODE_SANDBOX_POOL_KEEPER=1 setsid "$0" pool run "$POOL_NAME" \
+                </dev/null >>"$STATE/owner.log" 2>&1 &
+        )
+        spawned=1
+    fi
+    exec {fd}>&-
+    if [ "$spawned" = 1 ]; then
+        pool_wait_owned || die "pool $POOL_NAME did not come up; see $STATE/owner.log"
+    else
+        pool_wait || die "pool $POOL_NAME did not come up; see $STATE/owner.log"
+    fi
+    return 0
+}
+
+pool_stop_box() {
+    # The box does not reliably die on the group signal, and an orphaned one keeps
+    # the daemon lock, which is what makes a stopped pool look owned. ai-jail execs
+    # bwrap with this pool's state paths on its command line, and those are unique
+    # per pool, so that is what identifies it.
+    local p pid sig=$1
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ -r "$p/cmdline" ] || continue
+        local cmd
+        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null)" || continue
+        case "$cmd" in *bwrap*|*ai-jail*) ;; *) continue ;; esac
+        # With the slash: pool "a" and pool "ab" have state paths that differ
+        # only there, and matching the prefix would signal both.
+        case "$cmd" in *"$STATE"/*) ;; *) continue ;; esac
+        # The group form is what takes the box down with the keeper. The fallback
+        # spells the signal with -s because a bare `kill TERM $pid` is parsed as
+        # a pid, so the old fallback could only ever fail.
+        kill "-$sig" "$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null || true
+    done
+}
+
+pool_stop_proxy() {
+    # A keeper's egress proxy deliberately outlives its keeper, because the box and
+    # the daemon inside it do, and taking it away would leave that daemon without
+    # an internet door. A stop is where it goes: once the pool is stopped there is
+    # nothing left for it to serve, and a box that died on its own leaves it with
+    # nothing at all, so this runs whatever the daemon did.
+    #
+    # It is identified by its session argument, "pool-<name>-<pid>", which is the
+    # only pool-specific thing on its command line. The pid part has to be a
+    # number: without that, stopping pool "a" would also match the session of pool
+    # "a-b", and take its door with it.
+    #
+    # The argv is read as NUL-separated tokens rather than flattened into a
+    # string: "--session" then has to be a token of its own, and its value is the
+    # next one, so a path or a flag elsewhere on the command line cannot be
+    # mistaken for it.
+    local p pid arg sess rest egress next_is_session
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ -r "$p/cmdline" ] || continue
+        egress=0
+        sess=""
+        next_is_session=0
+        while IFS= read -r -d '' arg; do
+            if [ "$next_is_session" = 1 ]; then
+                sess="$arg"
+                next_is_session=0
+                continue
+            fi
+            case "$arg" in
+                *jcode-sandbox-egress*) egress=1 ;;
+                --session) next_is_session=1 ;;
+            esac
+        done <"$p/cmdline" 2>/dev/null || true
+        [ "$egress" = 1 ] || continue
+        [ -n "$sess" ] || continue
+        case "$sess" in "pool-$POOL_NAME-"*) ;; *) continue ;; esac
+        rest="${sess#"pool-$POOL_NAME-"}"
+        case "$rest" in ''|*[!0-9]*) continue ;; esac
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+}
+
+pool_stop() {
+    local pid fd
+    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+    if pool_owner_is_unit "$pid"; then
+        die "pool $POOL_NAME is owned by systemd; stop it with: systemctl --user stop jcode-pool@$POOL_NAME"
+    fi
+    # The lock pool_ensure holds while it starts a keeper. Without it, a client
+    # that starts the pool again between the keeper we signal here and the
+    # cleanup below would have its owner.pid/owner.since deleted, and its proxy
+    # reaped, by a stop that is no longer about it. Taken after the unit check so
+    # a pool owned by systemd fails fast instead of waiting.
+    mkdir -p "$STATE"
+    exec {fd}>"$STATE/owner.lock" || die "pool: cannot open $STATE/owner.lock"
+    if ! flock -w 30 "$fd"; then
+        exec {fd}>&-
+        die "pool $POOL_NAME: another operation is starting or stopping it"
+    fi
+    # Re-read under the lock: a start that finished while we waited wrote a new
+    # owner, and a stale pid here would leave the real keeper running.
+    pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
+    if pool_owner_matches "$pid"; then
+        # The keeper is a session leader, and the box it started is a child of a
+        # subshell of it, so the group is what has to go: killing only the keeper
+        # leaves the box holding the daemon lock as an orphan.
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$STATE/owner.pid" "$STATE/owner.since"
+    # The keeper stops the daemon on TERM; this is the check that it did, and it
+    # is what `pool status` will report afterwards. `down` rather than an early
+    # return, because the proxy has to be reaped either way: it outlives both its
+    # keeper and, when the box died on its own, everything else that refers to it.
+    local down=0
+    for _ in $(seq 1 10); do
+        pool_daemon_up || { down=1; break; }
+        sleep 0.2
+    done
+    if [ "$down" = 0 ]; then
+        pool_stop_box TERM
+        for _ in $(seq 1 25); do
+            pool_daemon_up || { down=1; break; }
+            sleep 0.2
+        done
+        [ "$down" = 0 ] && pool_stop_box KILL
+    fi
+    # Last, so a daemon that is still being stopped keeps its door while it does.
+    pool_stop_proxy
+    sleep 1
+    pool_daemon_up && warn "pool $POOL_NAME: the daemon is still holding $RUN/jcode-daemon.lock"
+    exec {fd}>&-
+    return 0
+}
+
+prune_sessions() {
+    # A launch killed with SIGKILL leaves its state directory behind, and each one
+    # carries a home directory. The lock that says "in use" is session.lock, held
+    # by the launch for its whole lifetime (see prepare_state): the daemon's own
+    # lock is not a liveness signal, because `--exec` and `jcode run` never start
+    # a daemon and an ACP client has not taken the daemon lock yet at the moment
+    # the next launch prunes.
+    local d
+    [ -d "$STATE_BASE/sessions" ] || return 0
+    for d in "$STATE_BASE"/sessions/session-*; do
+        [ -d "$d" ] || continue
+        [ "$d" = "$STATE" ] && continue
+        if flock -n "$d/session.lock" true 2>/dev/null; then
+            rm -rf "$d"
+        fi
+    done
 }
 
 prepare_state() {
     # A sandboxed session can rewrite anything under $STATE (it is writable
     # there), so a later launch must not trust the shape it finds: a symlink at
-    # one of these paths would make bwrap bind whatever it points at. That is
+    # one of these paths would make the box bind whatever it points at. That is
     # how a session could hand the next one the real $HOME as ~/.cache.
     local p
-    # $JHOME/config.toml is included on purpose: it is created below with a
-    # redirect, and a dangling symlink there would make the host-side shell
-    # create the link target outside the workspace instead. -L catches dangling
-    # links, which -e does not.
-    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$JHOME/config.toml"; do
+    # Every bind source a running session could reach lives outside $STATE
+    # ($CACHE, $LOGDIR), so these checks are about the shape of the tree rather
+    # than the exploit path: what a session can swap is a path inside $STATE,
+    # and nothing there is mounted from. -L catches dangling links, which -e
+    # does not.
+    for p in "$STATE" "$JHOME" "$RUN" "$CACHE" "$LOGDIR"; do
         if [ -L "$p" ]; then
             die "$p is a symlink; remove it and retry (a sandboxed session can replace these paths)"
         fi
     done
-    mkdir -p "$JHOME" "$RUN" "$CACHE"
-    chmod 0700 "$STATE" "$JHOME" "$RUN"
-    # Placeholder only: the host's config.toml, when there is one, is
-    # bind-mounted over it read-only, so nothing inside can rewrite provider
-    # settings. Without a host config the sandbox still starts, providerless.
-    if [ ! -e "$JHOME/config.toml" ] && [ ! -L "$JHOME/config.toml" ]; then
-        (umask 077 && : > "$JHOME/config.toml")
+    mkdir -p "$JHOME" "$RUN" "$CACHE" "$LOGDIR"
+    chmod 0700 "$STATE" "$JHOME" "$RUN" "$LOGDIR"
+    if [ -n "$SESSION_KEY" ]; then
+        chmod 0700 "$STATE_BASE" "$STATE_BASE/sessions" 2>/dev/null || true
+        # A per-client state belongs to exactly one launch, so an exclusive lock
+        # on it held from here to process exit is what keeps another launch from
+        # pruning it while it runs. A pool is shared by several clients on
+        # purpose, so it is not locked: nothing prunes a pool directory.
+        # fd 8 (and fd 9 for a pool keeper, below). The numbers are fixed
+        # because every process this launch starts has to be started with them
+        # closed: a descriptor that travels into something which outlives the
+        # wrapper - the egress proxy when a SIGKILL bypasses the cleanup - keeps
+        # the lock held and the state unprunable.
+        case "$SESSION_KEY" in
+            session-*)
+                exec 8>"$STATE/session.lock" ||
+                    die "could not open $STATE/session.lock"
+                flock -n 8 || die "$STATE is in use by another launch"
+                ;;
+        esac
+        prune_sessions
+    fi
+    # jcode's providers file. It cannot be mapped read-only: a read-only map
+    # inside a directory the same launch mounts read-write makes ai-jail drop the
+    # writable map ("ignoring rw-map that overlaps a read-only map destination"),
+    # and that directory is where the daemon keeps its socket. A copy is
+    # installed instead, refreshed on every launch, so the file in the box is the
+    # host's current one at the moment the session starts.
+    #
+    # It is written to a fresh file and renamed over the destination, never
+    # copied onto it: a running session can replace the path with a symlink (its
+    # home is writable), and `cp` would follow that link and rewrite a host file
+    # outside the sandbox. rename(2) replaces the directory entry, so whatever is
+    # there is replaced rather than followed.
+    # A host that has no config.toml leaves the file alone: a session that
+    # configured jcode inside the box keeps what it saved, and an empty file is
+    # only created when there is nothing there at all. The previous form of this
+    # always installed something, which erased the in-box settings on every
+    # launch.
+    if [ -r "$HOME/.jcode/config.toml" ]; then
+        local staged
+        staged="$(mktemp "$JHOME/.config.toml.XXXXXXXX")" ||
+            die "could not create a staged config next to $JHOME/config.toml"
+        cat -- "$HOME/.jcode/config.toml" >"$staged" ||
+            die "could not read $HOME/.jcode/config.toml"
+        chmod 0600 "$staged" || die "could not set the mode on $staged"
+        mv -f -- "$staged" "$JHOME/config.toml" ||
+            die "could not install $JHOME/config.toml"
+    elif [ -L "$JHOME/config.toml" ]; then
+        # jcode writes a file here, never a link, so a link is something the
+        # session left behind. Removing it is the only safe answer: following it
+        # is the hazard, and leaving it lets the next launch's jcode write
+        # through it.
+        rm -f -- "$JHOME/config.toml" ||
+            die "could not remove the symlinked $JHOME/config.toml"
+    elif [ ! -e "$JHOME/config.toml" ]; then
+        ( umask 077; : >"$JHOME/config.toml" ) ||
+            die "could not create $JHOME/config.toml"
     fi
 }
 
+# `--status` and `--exec` share the runner below, which needs these defined
+# before the status branch runs.
+BOX_PID=""
+# The box runs in the background when the session is not interactive, so a
+# signal is handled while it runs: bash runs a trap only between commands, so
+# with the box in the foreground a SIGTERM waited until it exited by itself,
+# proxy and helper directory and all.
+#
+# A terminal keeps the foreground form. Ctrl-C is delivered to the whole
+# foreground process group, so jcode sees the interrupt it is written to handle;
+# trapping INT there would instead tear the session down and turn one cancelled
+# tool call into a lost session.
+run_box() {
+    local pid rc=0
+    # 8 and 9 are this launch's locks (see prepare_state and the keeper
+    # dispatch). They are closed here, and not just in the box command below,
+    # because run_box forks a subshell for a non-interactive session and that
+    # subshell outlives a keeper that is killed: an inherited descriptor would
+    # keep the pool locked out until the orphaned box finished, and the point of
+    # the lock is that a killed keeper can be replaced. Closing a descriptor that
+    # is not open is a no-op.
+    if [ -t 0 ]; then
+        # No `return 0`: the status has to survive when set -e is off in a
+        # caller, and it is this branch's last command either way.
+        sandbox "$@" 8>&- 9>&-
+        return
+    fi
+    # `<&0` on purpose: bash redirects an asynchronous command's stdin from
+    # /dev/null, and a piped session still needs the real one.
+    sandbox "$@" 8>&- 9>&- 0<&0 &
+    pid=$!
+    BOX_PID=$pid
+    wait "$pid" || rc=$?
+    BOX_PID=""
+    return "$rc"
+}
+
+on_signal() {
+    # The exit code says which signal arrived; the EXIT trap does the cleanup.
+    # A keeper owns the pool's door, so it waits for the daemon to finish
+    # stopping first: the cleanup would otherwise close the door on a daemon that
+    # is still draining. Clients have no daemon and skip it.
+    drain_keeper_daemon
+    if [ -n "$BOX_PID" ]; then
+        kill -TERM "$BOX_PID" 2>/dev/null
+    fi
+    exit "$1"
+}
+
+# Registered before anything is created: a signal during setup used to leave the
+# helper directory behind.
+trap 'net_down $?' EXIT
+trap 'on_signal 143' TERM
+# INT is trapped only without a terminal. In a terminal the interrupt belongs to
+# the process group, and the shell already ignores it while it waits for a
+# foreground child, so a trap here would turn one cancelled tool call into a
+# pending exit 130 for the whole session.
+if [ ! -t 0 ]; then
+    trap 'on_signal 130' INT
+fi
+
+# `pool start|stop|status|run [name]` owns the daemon for a pool, before any
+# state is settled so the name reaches settle_state through JCODE_SANDBOX_POOL.
+POOL_CMD=""
+POOL_NAME=""
+if [ "${1:-}" = "pool" ]; then
+    shift
+    POOL_CMD="${1:-status}"
+    [ "$#" -gt 0 ] && shift
+    POOL_NAME="${1:-${JCODE_SANDBOX_POOL:-acp}}"
+    case "$POOL_CMD" in
+        start|stop|status|run) ;;
+        *) die "pool: expected start, stop, status or run, got '$POOL_CMD'" ;;
+    esac
+    case "$POOL_NAME" in
+        ''|none|*[!A-Za-z0-9_-]*)
+            die "pool: name '$POOL_NAME' must be letters, digits, '-' or '_'" ;;
+    esac
+    JCODE_SANDBOX_POOL="$POOL_NAME"
+    export JCODE_SANDBOX_POOL
+fi
+
+# Which state this invocation uses: shared for an interactive session, its own
+# for an ACP client, or a pool when one was named. Before --status so that the
+# mode is visible, and before anything is created so a failure leaves nothing.
+settle_state "${1:-}"
+
+# Pool ownership. The daemon executes tool calls in the namespace it was started
+# in, so it must not belong to a session: whichever session starts it ends
+# eventually and takes every other client's daemon with it, and the client that
+# notices first silently becomes the new owner in its own box. A keeper in a
+# detached box holds it instead, and a pooled client maps the pool's runtime
+# directory read-only, so a client can connect but can never create a socket of
+# its own.
+POOL_MODE=0
+case "$SESSION_KEY" in pool-*) POOL_MODE=1 ;; esac
+# A client reaches the pool through JCODE_SANDBOX_POOL, not the subcommand, so the
+# name has to come back out of the state key for messages and status.
+if [ "$POOL_MODE" = 1 ] && [ -z "$POOL_NAME" ]; then
+    POOL_NAME="${SESSION_KEY#pool-}"
+fi
+KEEPER_MODE="${JCODE_SANDBOX_POOL_KEEPER:-0}"
+
+if [ -n "$POOL_CMD" ]; then
+    case "$POOL_CMD" in
+        status)
+            printf 'pool: %s\nstate: %s\nkeeper: %s\ndaemon: %s\nsocket: %s\n' \
+                "$POOL_NAME" "$STATE" \
+                "$(pool_owner_up && echo running || echo stopped)" \
+                "$(pool_daemon_up && echo running || echo stopped)" \
+                "$RUN/jcode.sock"
+            exit 0 ;;
+        stop)
+            pool_stop
+            printf 'pool %s: keeper stopped\n' "$POOL_NAME"
+            exit 0 ;;
+        start)
+            cd "$WORKSPACE" || die "could not enter $WORKSPACE"
+            prepare_state
+            pool_ensure
+            printf 'pool %s: daemon up at %s (keeper %s)\n' \
+                "$POOL_NAME" "$RUN/jcode.sock" "$(cat "$STATE/owner.pid")"
+            exit 0 ;;
+        run)
+            # The keeper is the only thing that runs jcode, so a missing binary
+            # is checked here rather than in the EXEC_MODE branch below: the
+            # keeper loop embeds $JCODE_BIN as $0 and `"" --no-update` fails
+            # silently, which used to leave a pool that restarted nothing once a
+            # second forever and reported itself as running.
+            [ -n "$JCODE_BIN" ] ||
+                die "jcode not found (mise installs the pinned version: chezmoi apply)"
+            # The keeper in the foreground, so systemd (or setsid) supervises it.
+            KEEPER_MODE=1
+            EXEC_MODE=1
+            set -- /bin/sh -c '
+                # TERM has to stop the daemon too: in shared mode nothing else
+                # takes it down, and an orphaned daemon would keep the pool
+                # answering after `pool stop`, so the next launch would think it
+                # is still owned.
+                trap '\''"$0" --no-update server stop >/dev/null 2>&1; exit 0'\'' TERM INT
+                while :; do
+                    "$0" --no-update server start >/dev/null 2>&1 || true
+                    waited=0
+                    until [ -f "$JCODE_RUNTIME_DIR/jcode-daemon.lock" ] &&
+                          ! flock -n "$JCODE_RUNTIME_DIR/jcode-daemon.lock" true 2>/dev/null; do
+                        sleep 0.2
+                        waited=$((waited + 1))
+                        [ "$waited" -ge 50 ] && break
+                    done
+                    while [ -f "$JCODE_RUNTIME_DIR/jcode-daemon.lock" ] &&
+                          ! flock -n "$JCODE_RUNTIME_DIR/jcode-daemon.lock" true 2>/dev/null; do
+                        sleep 1
+                    done
+                    sleep 1
+                done' "$JCODE_BIN"
+            ;;
+    esac
+fi
+
 if [ "${1:-}" = "--status" ]; then
     prepare_state
-    printf 'binary: %s\nworkspace: %s\nstate: %s\n' "$JCODE_BIN" "$WORKSPACE" "$STATE"
-    sandbox /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo'
+    printf 'binary: %s\nworkspace: %s\nstate: %s\nnetwork: %s\n' \
+        "${JCODE_BIN:-not installed}" "$WORKSPACE" "$STATE" "$NETWORK"
+    case "$SESSION_KEY" in
+        '') printf 'state scope: shared, kept across launches\n' ;;
+        pool-*) printf 'state scope: %s (pooled, kept)\n' "$SESSION_KEY" ;;
+        *) printf 'state scope: %s (per client, removed on exit)\n' "$SESSION_KEY" ;;
+    esac
+    if [ "$POOL_MODE" = 1 ]; then
+        printf 'pool keeper: %s\ndaemon: %s\n' \
+            "$(pool_owner_up && echo running || echo stopped)" \
+            "$(pool_daemon_up && echo running || echo stopped)"
+    fi
+    if [ "$NETWORK" = "isolated" ]; then
+        printf 'box: %s\nallowlist: %s\n' "${AI_JAIL_BIN:-not installed}" "$ALLOWLIST"
+        if [ -n "$DOORS" ]; then
+            printf 'extra doors: %s\n' "$DOORS"
+        fi
+        net_up
+        printf 'egress door: 127.0.0.1:%s\n' "$PROXY_PORT"
+        printf '%s\n' '--- net-egress.log:'
+        tail -5 "$LOGDIR/net-egress.log" 2>/dev/null || true
+    fi
+    if [ "$AI_JAIL_MISSING" = 1 ]; then
+        printf '%s\n' 'no box: ai-jail is not installed on this host'
+        exit 0
+    fi
+    # From the workspace, not from wherever this was called: --status has to
+    # answer the same question from any directory, and the sandbox mounts only
+    # the cwd it is given. The cd is not in a subshell, so BOX_PID stays visible
+    # to the signal trap.
+    cd "$WORKSPACE" || die "could not enter $WORKSPACE"
+    run_box /bin/sh -c 'ls -A "$HOME"; echo "--- cwd:"; pwd; echo "--- home fs:"; df -h "$HOME" | tail -1; echo "--- env names:"; env | cut -d= -f1 | sort | tr "\n" " "; echo; echo "--- routes:"; tail -n +2 /proc/net/route | wc -l; echo "--- interfaces:"; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d " \t" | tr "\n" " "; echo'
+    # /proc, not `ip`: ai-jail's seccomp filter denies the netlink socket when it
+    # builds the namespace (measured: "Cannot open netlink socket: Operation not
+    # permitted"), so `ip route` cannot be used to answer this. Reading the two
+    # files works in either mode and needs nothing installed in the box.
     exit 0
 fi
 
-# Refuse a working directory the sandbox cannot mount, instead of letting bwrap
-# fail with a bare chdir error.
+# `--exec CMD...` runs CMD in the box instead of jcode. The namespace and the
+# forwarded ports are the parts no unit test can reach, so this is how they get
+# asserted from outside (CI's netns smoke test) and how to answer "is it the
+# sandbox or the tool" without starting an agent.
+EXEC_MODE="${EXEC_MODE:-}"
+if [ "${1:-}" = "--exec" ]; then
+    EXEC_MODE=1
+    shift
+    [ "$#" -gt 0 ] || die "--exec needs a command"
+fi
+
+# Refuse a working directory the sandbox cannot mount, instead of letting the
+# box fail with a bare chdir error.
 case "$PWD" in
     "$WORKSPACE"|"$WORKSPACE"/*) ;;
     *) die "cwd $PWD is outside the sandbox workspace $WORKSPACE (set JCODE_SANDBOX_WORKSPACE to widen it)" ;;
 esac
 
 prepare_state
-sandbox "$JCODE_BIN" --no-update "$@"
+
+# The keeper records its own pid, so `pool status` and `pool stop` address the
+# process that is actually holding the box rather than a launcher that exited.
+#
+# One keeper per pool, and the lock is what enforces it: a client that loses a
+# race, a second client starting at the same moment, and the systemd unit all
+# end up here, and only the first one past `flock -n` keeps going. Without it
+# two keepers share one `owner.pid` and both restart the same daemon.
+# The descriptor is a fixed number because the box has to be started with it
+# closed: an inherited descriptor keeps the lock held by the box after its keeper
+# is gone, and the box is what dies with the keeper (--die-with-parent). A pool
+# whose keeper was killed has to be recoverable by the next launch.
+if [ "$KEEPER_MODE" = 1 ]; then
+    exec 9>"$STATE/keeper.lock" || die "pool: cannot open $STATE/keeper.lock"
+    if ! flock -n 9; then
+        printf 'pool %s: a keeper already owns %s\n' "$POOL_NAME" "$STATE" >&2
+        exit 0
+    fi
+    printf '%s\n' "$$" > "$STATE/owner.pid"
+    # The identity of this keeper, so a pid file that outlived it cannot point at
+    # whatever process got the number next.
+    proc_starttime "$$" >"$STATE/owner.since" 2>/dev/null || true
+fi
+
+# A pooled client needs the daemon up before it maps the pool's runtime dir, and
+# starting it is idempotent: the keeper is only launched when nothing holds it.
+if [ "$POOL_MODE" = 1 ] && [ "$KEEPER_MODE" != 1 ]; then
+    if [ "${JCODE_SANDBOX_POOL_AUTOSTART:-1}" = 0 ]; then
+        pool_daemon_up ||
+            die "pool $POOL_NAME is not running; start it with: jcode-sandbox pool start $POOL_NAME"
+    else
+        pool_ensure
+    fi
+fi
+[ "$AI_JAIL_MISSING" = 1 ] &&
+    die "ai-jail not found (mise installs the pinned version: chezmoi apply)"
+
+if [ "$NETWORK" = "isolated" ]; then
+    if [ ! -r "$ALLOWLIST" ]; then
+        warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
+    fi
+    net_up
+fi
+if [ -n "$EXEC_MODE" ]; then
+    run_box "$@"
+else
+    [ -n "$JCODE_BIN" ] ||
+        die "jcode not found (mise installs the pinned version: chezmoi apply)"
+    run_box "$JCODE_BIN" --no-update "$@"
+fi
