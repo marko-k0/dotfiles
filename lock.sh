@@ -8,63 +8,52 @@
 # in software.yaml, because mise bundles the aqua-registry snapshot that
 # supplies the digests.
 #
-# Both modes start from the committed lock: `mise lock` keeps locked versions
-# unless it has to move them, so the result changes when the manifest does
-# (a version bumped in software.yaml, a tool added or removed) and not when a
-# registry publishes a new patch under a semver range. That distinction is the
-# whole point: an npm-backed tool's dependency sidecar used to be re-resolved
-# from scratch on every run, so an unrelated upstream patch made CI red on
-# every branch with nothing in this repo to fix. Use `--bump` to take those
-# upstream updates on purpose.
+# `mise lock` keeps a version that is already locked, so seeding the committed
+# lock makes the result move only when the manifest does (a bump in
+# software.yaml, a tool added or removed) and not when a registry publishes a
+# new patch under a semver range. That is the point: resolving from nothing
+# made one unrelated upstream patch redden every branch, with nothing here to
+# fix. `--bump` takes those upstream updates on purpose.
 #
 # Usage:
-#   ./lock.sh            # write the lock, keeping locked versions that still match
+#   ./lock.sh            # write the lock
 #   ./lock.sh --check    # exit non-zero if the manifest needs a lock change (CI)
-#   ./lock.sh --bump     # also re-resolve version ranges, then write
+#   ./lock.sh --bump     # re-resolve the ranges as well, then write
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MISE_DIR="$REPO_DIR/private_dot_config/mise"
 DATA="$REPO_DIR/.chezmoidata/software.yaml"
-LOCK="$REPO_DIR/private_dot_config/mise/mise.lock"
-# npm-backed tools resolve their dependency tree into sidecar files that the
-# lock references by relative path (`aube.path = ".mise/locks/<tool>/<ver>"`).
-# They sit beside the lock, so they are committed and deployed with it: with
-# the lock present but the sidecars missing, `mise install` dies with
-# "dependency sidecar ...: No such file or directory" before installing anything.
-# Source dir is spelled `dot_mise` because chezmoi drops a source entry whose
-# name starts with a dot; it deploys as ~/.config/mise/.mise.
-SIDE="$REPO_DIR/private_dot_config/mise/dot_mise/locks"
+LOCK="$MISE_DIR/mise.lock"
+# npm-backed tools resolve their dependency tree into sidecar files the lock
+# references by relative path (`aube.path = ".mise/locks/<tool>/<ver>"`). They
+# are committed beside the lock because `mise install` dies with "dependency
+# sidecar ...: No such file or directory" when they are absent.
+# `dot_mise` is chezmoi's spelling; it deploys as ~/.config/mise/.mise.
+SIDE="$MISE_DIR/dot_mise/locks"
 
-mode="write"
-bump=0
 case "${1:-}" in
+    "")     mode="write" ;;
     --check) mode="check" ;;
-    --bump) bump=1 ;;
-    "") ;;
+    --bump) mode="bump" ;;
     *) echo "usage: $0 [--check|--bump]" >&2; exit 2 ;;
 esac
 
 pinned="$(sed -n 's/^  mise_version: "\(.*\)"/\1/p' "$DATA" | head -1)"
 [ -n "$pinned" ] || { echo "ERROR: mise_version not found in $DATA" >&2; exit 1; }
 
-# Pick a mise that matches the pin, wherever it is: an older copy earlier on
-# PATH must not shadow the one the mise hook installed in ~/.local/bin.
-mise_version() { "$1" --version 2>/dev/null | awk '{print $1}'; }
-
-MISE_BIN=""
+# An older mise earlier on PATH must not shadow the one the mise hook installed
+# in ~/.local/bin: the digests come from the aqua snapshot it bundles.
+mise_bin=""
 tried=""
-for candidate in "$(command -v mise 2>/dev/null || true)" "$HOME/.local/bin/mise"; do
+for candidate in "$(command -v mise || true)" "$HOME/.local/bin/mise"; do
     [ -n "$candidate" ] && [ -x "$candidate" ] || continue
-    version="$(mise_version "$candidate")"
-    tried="${tried} ${candidate} (${version:-unknown})"
-    if [ "$version" = "$pinned" ]; then
-        MISE_BIN="$candidate"
-        break
-    fi
+    version="$("$candidate" --version 2>/dev/null | awk '{print $1}')"
+    tried="$tried ${candidate:-none} (${version:-unknown})"
+    [ "$version" = "$pinned" ] && { mise_bin="$candidate"; break; }
 done
-
-if [ -z "$MISE_BIN" ]; then
-    echo "ERROR: no mise ${pinned} found; tried:${tried:- none}" >&2
+if [ -z "$mise_bin" ]; then
+    echo "ERROR: no mise $pinned found; tried:${tried:- none}" >&2
     echo "       run 'chezmoi apply' (the mise hook installs the pinned version)" >&2
     exit 1
 fi
@@ -77,17 +66,14 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work" 2>/dev/null; } || true' EXIT
 
 chezmoi execute-template --source "$REPO_DIR" \
-    < "$REPO_DIR/private_dot_config/mise/config.toml.tmpl" > "$work/mise.toml"
+    < "$MISE_DIR/config.toml.tmpl" > "$work/mise.toml"
 
 export MISE_DATA_DIR="$work/data" MISE_CONFIG_DIR="$work/cfg"
-"$MISE_BIN" trust -q "$work/mise.toml" 2>/dev/null || true
+"$mise_bin" trust -q "$work/mise.toml" 2>/dev/null || true
 
-# Seed the committed lock before locking, so `mise lock` starts from what is
-# already pinned instead of resolving every range from nothing. Both the lock
-# and the npm dependency sidecars go in, because mise addresses the sidecars by
-# relative path and would otherwise consider them absent and rebuild them.
-# A sidecar the repo does not have stays absent, so the diff below still reports
-# it: seeding must not hide a lock that is missing a file.
+# Seed what is committed: the lock, and the sidecars beside it, which mise
+# addresses by relative path and would otherwise rebuild. A sidecar the repo
+# does not have stays absent, so the diff below still reports it.
 if [ -f "$LOCK" ]; then
     cp "$LOCK" "$work/mise.lock"
 fi
@@ -97,28 +83,26 @@ if [ -d "$SIDE" ]; then
 fi
 
 lock_args=()
-if [ "$bump" = 1 ]; then
-    lock_args+=("--bump")
-fi
-(cd "$work" && "$MISE_BIN" lock "${lock_args[@]}")
+[ "$mode" = bump ] && lock_args+=(--bump)
+(cd "$work" && "$mise_bin" lock "${lock_args[@]}")
 
-if [ "$mode" = "check" ]; then
-    rc=0
-    diff -u "$LOCK" "$work/mise.lock" || rc=1
-    if [ -d "$SIDE" ] || [ -d "$work/.mise/locks" ]; then
-        diff -ru "$SIDE" "$work/.mise/locks" || rc=1
-    fi
-    if [ "$rc" -ne 0 ]; then
-        echo "ERROR: mise.lock is not current; run ./lock.sh and commit the result" >&2
-        exit 1
-    fi
-    echo "mise.lock is current"
-else
+if [ "$mode" != check ]; then
     cp "$work/mise.lock" "$LOCK"
     rm -rf "$SIDE"
     if [ -d "$work/.mise/locks" ]; then
-        mkdir -p "$(dirname "$SIDE")"
         cp -R "$work/.mise/locks" "$SIDE"
     fi
     echo "wrote $LOCK"
+    exit 0
 fi
+
+rc=0
+diff -u "$LOCK" "$work/mise.lock" || rc=1
+if [ -d "$SIDE" ] || [ -d "$work/.mise/locks" ]; then
+    diff -ru "$SIDE" "$work/.mise/locks" || rc=1
+fi
+if [ "$rc" -ne 0 ]; then
+    echo "ERROR: mise.lock is not current; run ./lock.sh and commit the result" >&2
+    exit 1
+fi
+echo "mise.lock is current"
