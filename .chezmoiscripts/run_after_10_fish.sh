@@ -48,35 +48,11 @@ if [ -n "$installed" ] && [ "$installed" = "$desired" ]; then
 fi
 
 log "Installing/updating plugins"
-if ! fish -c 'functions -q fisher' 2>/dev/null; then
-    # Fisher bootstraps from a script fetched at install time, and the fetch is
-    # the fragile part: an error page or an empty body used to be piped
-    # straight into `source`, which fails to parse, leaves `fisher` undefined,
-    # and then `fisher install` exits 127 - the hook dies over a 5xx. Fetch to a
-    # file, check it is actually fisher, retry, and only then install.
-    fisher_src="$(mktemp)"
-    # Removed on every path: a failed `source` or `fisher install` under `set -e`
-    # used to exit with the download still in the temporary directory.
-    trap 'rm -f "$fisher_src"' EXIT
-    tries=0
-    fetched=""
-    while [ "$tries" -lt 3 ]; do
-        tries=$((tries + 1))
-        if curl -fsSL --max-time 60 -o "$fisher_src" \
-                https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish &&
-            grep -q 'function fisher' "$fisher_src"; then
-            fetched=1
-            break
-        fi
-        log "fisher bootstrap fetch failed (attempt ${tries} of 3)"
-        sleep 3
-    done
-    if [ -z "$fetched" ]; then
-        echo "ERROR: could not fetch the fisher bootstrap script after 3 attempts" >&2
-        exit 1
-    fi
-    # shellcheck disable=SC2016  # $argv is fish's, expanded by the shell this spawns
-    fish -c 'source "$argv[1]"; and fisher install jorgebucaran/fisher' "$fisher_src"
-fi
-fish -c 'fisher update'
+fish -c '
+    if not functions -q fisher
+        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source
+        fisher install jorgebucaran/fisher
+    end
+    fisher update
+'
 log "Fisher and plugins up to date"
