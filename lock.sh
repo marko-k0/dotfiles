@@ -1,19 +1,15 @@
 #!/bin/bash
 # Regenerate (or verify) private_dot_config/mise/mise.lock.
 #
-# The lock is committed: it records a per-platform sha256 for every tool, and
-# the mise hook installs with --locked, so an artifact that is not in the lock
-# is refused instead of trusted. It is generated from the *rendered*
-# config.toml (the same output chezmoi deploys), using the mise version pinned
-# in software.yaml, because mise bundles the aqua-registry snapshot that
-# supplies the digests.
+# The lock is committed and the mise hook installs with --locked, so a digest
+# that is not in it is refused instead of trusted. It is rendered from
+# config.toml with the mise version pinned in software.yaml, because the digests
+# come from the aqua-registry snapshot that version bundles.
 #
 # `mise lock` keeps a version that is already locked, so seeding the committed
-# lock makes the result move only when the manifest does (a bump in
-# software.yaml, a tool added or removed) and not when a registry publishes a
-# new patch under a semver range. That is the point: resolving from nothing
-# made one unrelated upstream patch redden every branch, with nothing here to
-# fix. `--bump` takes those upstream updates on purpose.
+# lock makes the result move when the manifest changes (a bump, a tool added or
+# removed) and not when a registry publishes a new patch under a semver range.
+# `--bump` is how those upstream updates are taken.
 #
 # Usage:
 #   ./lock.sh            # write the lock
@@ -25,11 +21,9 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MISE_DIR="$REPO_DIR/private_dot_config/mise"
 DATA="$REPO_DIR/.chezmoidata/software.yaml"
 LOCK="$MISE_DIR/mise.lock"
-# npm-backed tools resolve their dependency tree into sidecar files the lock
-# references by relative path (`aube.path = ".mise/locks/<tool>/<ver>"`). They
-# are committed beside the lock because `mise install` dies with "dependency
-# sidecar ...: No such file or directory" when they are absent.
-# `dot_mise` is chezmoi's spelling; it deploys as ~/.config/mise/.mise.
+# npm tools resolve their dependency tree into sidecars the lock references by
+# relative path (`aube.path = ".mise/locks/<tool>/<ver>"`); `mise install` dies
+# without them. `dot_mise` is chezmoi's spelling, it deploys as .mise.
 SIDE="$MISE_DIR/dot_mise/locks"
 
 case "${1:-}" in
@@ -39,11 +33,11 @@ case "${1:-}" in
     *) echo "usage: $0 [--check|--bump]" >&2; exit 2 ;;
 esac
 
-pinned="$(sed -n 's/^  mise_version: "\(.*\)"/\1/p' "$DATA" | head -1)"
+pinned="$(awk -F'"' '/^  mise_version: "/{print $2; exit}' "$DATA")"
 [ -n "$pinned" ] || { echo "ERROR: mise_version not found in $DATA" >&2; exit 1; }
 
-# An older mise earlier on PATH must not shadow the one the mise hook installed
-# in ~/.local/bin: the digests come from the aqua snapshot it bundles.
+# An older mise earlier on PATH must not shadow the one the hook installed in
+# ~/.local/bin: the digests come from the aqua snapshot it bundles.
 mise_bin=""
 tried=""
 for candidate in "$(command -v mise || true)" "$HOME/.local/bin/mise"; do
@@ -59,38 +53,46 @@ if [ -z "$mise_bin" ]; then
 fi
 
 work="$(mktemp -d)"
-# `mise lock` unpacks node into the temporary data dir to resolve the npm tools'
-# dependency sidecars, and a plain `rm -rf` of that tree can lose the race with
-# the tail end of the extraction ("Directory not empty"). Cleanup must never
-# decide the exit status, so retry once and ignore the result either way.
-trap 'rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work" 2>/dev/null; } || true' EXIT
+cleanup() {
+    rm -f "$LOCK.new"
+    rm -rf "$SIDE.new"
+    # mise unpacks node into $work and rm -rf can lose the race with the tail of
+    # that extraction, so retry once and never let cleanup set the exit status.
+    rm -rf "$work" 2>/dev/null || { sleep 1; rm -rf "$work" 2>/dev/null; } || true
+}
+trap cleanup EXIT
 
 chezmoi execute-template --source "$REPO_DIR" \
     < "$MISE_DIR/config.toml.tmpl" > "$work/mise.toml"
-
 export MISE_DATA_DIR="$work/data" MISE_CONFIG_DIR="$work/cfg"
 "$mise_bin" trust -q "$work/mise.toml" 2>/dev/null || true
 
-# Seed what is committed: the lock, and the sidecars beside it, which mise
-# addresses by relative path and would otherwise rebuild. A sidecar the repo
-# does not have stays absent, so the diff below still reports it.
-if [ -f "$LOCK" ]; then
-    cp "$LOCK" "$work/mise.lock"
-fi
+# Seed what is committed, so mise moves only what the manifest forces. A sidecar
+# the repo lacks stays absent, so the diff below still reports it.
+[ -f "$LOCK" ] && cp "$LOCK" "$work/mise.lock"
 if [ -d "$SIDE" ]; then
     mkdir -p "$work/.mise/locks"
     cp -R "$SIDE/." "$work/.mise/locks/"
 fi
 
-lock_args=()
-[ "$mode" = bump ] && lock_args+=(--bump)
-(cd "$work" && "$mise_bin" lock "${lock_args[@]}")
+lock_cmd=("$mise_bin" lock)
+[ "$mode" = bump ] && lock_cmd+=(--bump)
+(cd "$work" && "${lock_cmd[@]}")
 
 if [ "$mode" != check ]; then
-    cp "$work/mise.lock" "$LOCK"
-    rm -rf "$SIDE"
+    # Rename each file into place, so an interrupted run leaves the old bytes or
+    # the new ones, never a half-written lock; a mismatched pair is caught by
+    # `mise install --locked`. Explicit modes keep the result independent of the
+    # umask and of mise's 0600 temp files.
+    cp "$work/mise.lock" "$LOCK.new"
+    chmod 644 "$LOCK.new"
+    mv -f "$LOCK.new" "$LOCK"
     if [ -d "$work/.mise/locks" ]; then
-        cp -R "$work/.mise/locks" "$SIDE"
+        cp -R "$work/.mise/locks" "$SIDE.new"
+        find "$SIDE.new" -type d -exec chmod 755 {} +
+        find "$SIDE.new" -type f -exec chmod 644 {} +
+        rm -rf "$SIDE"
+        mv -f "$SIDE.new" "$SIDE"
     fi
     echo "wrote $LOCK"
     exit 0
