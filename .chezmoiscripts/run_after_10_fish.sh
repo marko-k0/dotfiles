@@ -53,7 +53,8 @@ if ! fish -c 'functions -q fisher' 2>/dev/null; then
     # the fragile part: an error page or an empty body used to be piped
     # straight into `source`, which fails to parse, leaves `fisher` undefined,
     # and then `fisher install` exits 127 - the hook dies over a 5xx. Fetch to a
-    # file, check it is actually fisher, retry, and only then install.
+    # file, check it is actually fisher and that it parses, retry, and only then
+    # install.
     fisher_src="$(mktemp)"
     # Removed on every path: a failed `source` or `fisher install` under `set -e`
     # used to exit with the download still in the temporary directory.
@@ -62,13 +63,19 @@ if ! fish -c 'functions -q fisher' 2>/dev/null; then
     fetched=""
     while [ "$tries" -lt 3 ]; do
         tries=$((tries + 1))
+        # `fish -n` parses without running, so a body that looks like fisher and
+        # is truncated mid-definition is retried like any other bad fetch
+        # instead of being sourced outside the loop and ending the hook. Its
+        # parse error is left on stderr, because that is the only clue when a
+        # fetch keeps looking good and keeps being unusable.
         if curl -fsSL --max-time 60 -o "$fisher_src" \
                 https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish &&
-            grep -q 'function fisher' "$fisher_src"; then
+            grep -q 'function fisher' "$fisher_src" &&
+            fish -n "$fisher_src"; then
             fetched=1
             break
         fi
-        log "fisher bootstrap fetch failed (attempt ${tries} of 3)"
+        log "fisher bootstrap unusable (attempt ${tries} of 3)"
         sleep 3
     done
     if [ -z "$fetched" ]; then
