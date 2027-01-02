@@ -48,11 +48,25 @@ if [ -n "$installed" ] && [ "$installed" = "$desired" ]; then
 fi
 
 log "Installing/updating plugins"
-fish -c '
-    if not functions -q fisher
-        curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source
-        fisher install jorgebucaran/fisher
-    end
-    fisher update
-'
+if ! fish -c 'functions -q fisher' 2>/dev/null; then
+    # Fisher is a script fetched at install time. Piped into `source`, an error
+    # page or a truncated body parsed as fish, left `fisher` undefined, and the
+    # hook died with 127. Fetch to a file, verify it, install from the file.
+    fisher_src="$(mktemp)"
+    trap 'rm -f "$fisher_src"' EXIT
+    fisher_url=https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish
+    # curl owns the retries: 5xx, timeouts, resets and truncated transfers.
+    curl -fsSL --retry 3 --retry-delay 3 --retry-all-errors --max-time 60 \
+        -o "$fisher_src" "$fisher_url" ||
+        { echo "ERROR: could not fetch the fisher bootstrap script" >&2; exit 1; }
+    # A body that arrives intact and is still unusable is nothing curl can
+    # retry, so it fails here: wrong content, or fish cannot parse it.
+    if ! grep -q 'function fisher' "$fisher_src" || ! fish -n "$fisher_src"; then
+        echo "ERROR: the fisher bootstrap script was not usable" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC2016  # $argv is fish's, expanded by the shell this spawns
+    fish -c 'source "$argv[1]"; and fisher install jorgebucaran/fisher' "$fisher_src"
+fi
+fish -c 'fisher update'
 log "Fisher and plugins up to date"
