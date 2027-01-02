@@ -51,13 +51,6 @@ jobs:
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
         run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_jcode-sandbox private_dot_local/bin/executable_omni-server
-      - name: Sandbox egress policy
-        # The proxy is the only way out of the sandbox, so its refusals are
-        # tested rather than reviewed: allowlist, port, non-CONNECT and the
-        # post-DNS address check all decide before a connection is dialled, so
-        # this needs no network and stays deterministic.
-        run: |
-          python3 .github/test/egress_proxy_test.py
       - name: Install the box (ai-jail) and its runtime
         # Both sandbox tests below need the real box: one asserts what the
         # network looks like inside it, the other that a pool survives without a
@@ -90,12 +83,14 @@ jobs:
           sudo install -m 0755 /tmp/ai-jail /usr/local/bin/ai-jail
           ai-jail -V
       - name: Sandbox network namespace
-        # That test covers the proxy's policy. This one covers the wiring around
-        # it: the network namespace ai-jail makes, the ports it forwards into
-        # it, where the proxy listens, and that the box has no route of its own.
-        # It calls the wrapper's --exec hook, so it needs no jcode. Skips with
-        # exit 0 when the runner cannot nest namespaces, so it cannot fail on
-        # infrastructure the sandbox does not control.
+        # The egress policy itself is ai-jail's and is tested by its own suite.
+        # What this covers is the wiring this repo owns: the network namespace,
+        # the ports forwarded into it, the grant the wrapper asks for, and the
+        # fact that the box has no route of its own. It calls the wrapper's
+        # --exec hook, so it needs no jcode. Skips with exit 0 when the runner
+        # cannot nest namespaces, or when the pinned ai-jail predates
+        # --allow-any-host, so it cannot fail on infrastructure the sandbox does
+        # not control.
         run: bash .github/test/netns_smoke.sh
       - name: Sandbox pool ownership
         # The daemon runs tool calls in the namespace it was started in, so it must

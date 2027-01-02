@@ -1,44 +1,40 @@
 #!/bin/bash
 # Enter the sandbox the way a session does and check the network from inside.
 #
-# `.github/test/egress_proxy_test.py` covers the proxy's policy: what it
-# refuses, before it dials. What no unit test can reach is the wiring around it
-# - ai-jail's network namespace, the ports it forwards into it, the proxy
-# listening on a port the kernel chose, and the order they come up - so this
-# asserts that half: the box has no address and no route, the egress door
-# carries an allowlisted host, it refuses a host that is not listed, going
-# around the door fails, and a host loopback service that was not forwarded is
-# not reachable.
+# ai-jail's own suite covers its proxy's policy. What nothing outside this repo
+# reaches is the wiring around it: the network namespace, the ports forwarded
+# into it, the egress grant this wrapper asks for, and the order they come up.
+# So this asserts that half: the box has no address and no route, the grant
+# carries a public host and logs it, a port outside 443/80 is refused, a private
+# address is refused, going around the proxy fails, and a host loopback service
+# that was not forwarded is not reachable.
 #
 # Skips with exit 0 when the host cannot do namespaces (no bwrap, AppArmor
-# blocking them, no internet to prove the positive case, no ai-jail). A runner
-# that cannot nest namespaces is not a bug in the sandbox, so this never fails
-# for it; the SKIP line in the log is the signal.
+# blocking them, no internet to prove the positive case, no ai-jail with
+# --allow-any-host). A runner that cannot nest namespaces is not a bug in the
+# sandbox, so this never fails for it; the SKIP line in the log is the signal.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WRAPPER="$ROOT/private_dot_local/bin/executable_jcode-sandbox"
-EGRESS="$ROOT/private_dot_local/bin/executable_jcode-sandbox-egress"
 ALLOWED=example.com
-BLOCKED=example.net
+PRIVATE_TARGET=10.0.0.1
+BLOCKED_PORT=8443
 
 skip() { printf 'SKIP: %s\n' "$*"; exit 0; }
 note() { printf '  %s\n' "$*"; }
-# Both logs, because a refusal that never happened and a tunnel that never came
-# up look the same from curl's side.
+# The log, because a refusal that never happened and a tunnel that never came up
+# look the same from curl's side.
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
     if [ -n "${WORK:-}" ] && [ -d "$WORK/logs" ]; then
         printf -- '--- net-egress.log:\n' >&2
         tail -6 "$WORK/logs/net-egress.log" >&2 2>/dev/null || true
-        printf -- '--- net-proxy log:\n' >&2
-        tail -6 "$WORK"/logs/net-proxy.*.log >&2 2>/dev/null || true
     fi
     exit 1
 }
 
 [ -x "$WRAPPER" ] || fail "$WRAPPER is missing"
-[ -x "$EGRESS" ] || fail "$EGRESS is missing"
 command -v bwrap >/dev/null 2>&1 || skip "bwrap is not installed"
 command -v curl >/dev/null 2>&1 || skip "curl is not installed"
 
@@ -58,6 +54,13 @@ if [ -z "$AI_JAIL" ]; then
 fi
 [ -n "$AI_JAIL" ] || skip "ai-jail is not installed (chezmoi apply pins it)"
 
+# The grant is one ai-jail flag, and this wrapper refuses to launch without it,
+# so there is nothing to test against a build that lacks it.
+case "$("$AI_JAIL" --help 2>/dev/null || true)" in
+    *--allow-any-host*) ;;
+    *) skip "ai-jail at $AI_JAIL has no --allow-any-host (needs marko-k0/ai-jail#3 or a release that includes it)" ;;
+esac
+
 # An unprivileged network namespace needs either a user namespace or a helper
 # the kernel trusts. bwrap gets one where `unshare -n` does not (Ubuntu's
 # AppArmor profile), so this asks bwrap itself rather than inspecting sysctls.
@@ -67,7 +70,6 @@ bwrap --unshare-net --dev-bind / / true 2>/dev/null ||
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/ws" "$WORK/state" "$WORK/cache" "$WORK/logs"
-printf '%s\n' "$ALLOWED" > "$WORK/allowlist"
 cd "$WORK/ws" || fail "could not enter $WORK/ws"
 
 # Everything the wrapper writes stays under $WORK: no host state, no real log
@@ -82,8 +84,6 @@ box() {
     JCODE_SANDBOX_STATE="$WORK/state" \
     JCODE_SANDBOX_CACHE="$WORK/cache" \
     JCODE_SANDBOX_LOGDIR="$WORK/logs" \
-    JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
-    JCODE_SANDBOX_EGRESS="$EGRESS" \
     JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
         "$WRAPPER" --exec "$@"
 }
@@ -93,8 +93,6 @@ wrap() {
     JCODE_SANDBOX_STATE="$WORK/state" \
     JCODE_SANDBOX_CACHE="$WORK/cache" \
     JCODE_SANDBOX_LOGDIR="$WORK/logs" \
-    JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
-    JCODE_SANDBOX_EGRESS="$EGRESS" \
     JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
         "$WRAPPER" "$@"
 }
@@ -104,13 +102,12 @@ jbox() {
     JCODE_SANDBOX_STATE="$WORK/state" \
     JCODE_SANDBOX_CACHE="$WORK/cache" \
     JCODE_SANDBOX_LOGDIR="$WORK/logs" \
-    JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
-    JCODE_SANDBOX_EGRESS="$EGRESS" \
     JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
         "$WRAPPER" "$@"
 }
 
-printf 'netns smoke: allowlist=%s blocked=%s\n' "$ALLOWED" "$BLOCKED"
+printf 'netns smoke: allowed=%s blocked-port=%s private=%s\n' \
+    "$ALLOWED" "$BLOCKED_PORT" "$PRIVATE_TARGET"
 
 # 1. No address and no route: the box reaches the network only through the
 #    doors, so a route here would mean the isolation silently did nothing.
@@ -159,8 +156,6 @@ if command -v script >/dev/null 2>&1; then
         JCODE_SANDBOX_STATE="$WORK/state"
         JCODE_SANDBOX_CACHE="$WORK/cache"
         JCODE_SANDBOX_LOGDIR="$WORK/logs"
-        JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist"
-        JCODE_SANDBOX_EGRESS="$EGRESS"
         JCODE_SANDBOX_AI_JAIL="$AI_JAIL"
         "$WRAPPER" --status)
     pty_status="$(script -qec "$(printf '%q ' "${pty_cmd[@]}")" /dev/null 2>&1)" ||
@@ -219,32 +214,49 @@ curl -sS -o /dev/null --max-time 15 "https://$ALLOWED" 2>/dev/null ||
 
 code="$(box curl -sS -o /dev/null -w '%{http_code}' --max-time 25 \
     "https://$ALLOWED" 2>/dev/null)"
-[ "$code" = "200" ] || fail "the door did not carry $ALLOWED (status ${code:-none})"
-grep -q "allow	$ALLOWED" "$WORK/logs/net-egress.log" 2>/dev/null ||
-    fail "no 'allow $ALLOWED' line in the audit log, so the tunnel did not go through the door"
-note "$ALLOWED -> 200 through the door, and the audit log has the allow line"
-
-# 4. A host that is not in the allowlist is refused. The proxy answers the
-#    CONNECT itself, so this refuses whether or not the host would have
-#    resolved; the audit line is the assertion, because curl reports the same
-#    empty status for "refused" and "relay not up yet". No retry here: the
-#    launcher waits for its relays before running the command, and this failing
-#    is how that regresses.
-box curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-    "https://$BLOCKED" >"$WORK/blocked-status" 2>/dev/null || true
-code="$(cat "$WORK/blocked-status" 2>/dev/null)"
-[ "$code" != "200" ] || fail "the door carried $BLOCKED, which is not in the allowlist"
-grep -q "deny	allowlist	$BLOCKED" "$WORK/logs/net-egress.log" 2>/dev/null ||
-    fail "no 'deny allowlist $BLOCKED' line in $WORK/logs/net-egress.log:
+[ "$code" = "200" ] || fail "the proxy did not carry $ALLOWED (status ${code:-none})"
+# One JSON line per connection, so the assertion is on the decision rather than
+# on curl's exit status: an allowed host is an `allow` record naming the grant
+# that admitted it.
+log_has() { grep -qF -- "$1" "$WORK/logs/net-egress.log" 2>/dev/null; }
+log_has "\"host\":\"$ALLOWED\"" ||
+    fail "no egress line for $ALLOWED in $WORK/logs/net-egress.log:
 $(cat "$WORK/logs/net-egress.log" 2>/dev/null || echo '(no log)')"
-note "$BLOCKED refused, and the refusal is in the audit log"
+log_has '"verdict":"allow"' || fail "$ALLOWED was not an allow record"
+log_has '"reason":"any-public-host"' ||
+    fail "$ALLOWED was allowed without naming the any-host grant"
+note "$ALLOWED -> 200, and the log names the grant"
+
+# 4. The grant is public hosts on 443 and 80, so the two refusals that make it
+#    worth having are a port outside that set and an address inside a private
+#    range. Both are decided before a dial, which is why the log is the
+#    assertion: curl reports the same empty status for either.
+box curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+    "https://$ALLOWED:$BLOCKED_PORT" >"$WORK/port-status" 2>/dev/null || true
+code="$(cat "$WORK/port-status" 2>/dev/null)"
+[ "$code" != "200" ] || fail "the proxy carried $ALLOWED:$BLOCKED_PORT, outside 443/80"
+log_has "\"port\":$BLOCKED_PORT" ||
+    fail "no egress line for port $BLOCKED_PORT:
+$(cat "$WORK/logs/net-egress.log" 2>/dev/null || echo '(no log)')"
+log_has '"reason":"port-not-allowed"' ||
+    fail "port $BLOCKED_PORT was refused for something other than the port gate"
+note "port $BLOCKED_PORT refused, and the log says why"
+
+box curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+    "https://$PRIVATE_TARGET" >"$WORK/private-status" 2>/dev/null || true
+code="$(cat "$WORK/private-status" 2>/dev/null)"
+[ "$code" != "200" ] || fail "the proxy dialled the private address $PRIVATE_TARGET"
+log_has '"reason":"forbidden-address-range"' ||
+    fail "$PRIVATE_TARGET was not refused by the address guard:
+$(cat "$WORK/logs/net-egress.log" 2>/dev/null || echo '(no log)')"
+note "private address $PRIVATE_TARGET refused by the address guard"
 
 # 5. The doors are the ports this launch named, and nothing else. ai-jail
 #    forwards a host loopback port into the namespace, so a host service on a
 #    port that was not forwarded has to stay unreachable; otherwise "a door" is
 #    whatever happens to be listening out there. The positive half - a named
-#    port does answer - is section 4, where the proxy refuses a host it was
-#    asked about, which it can only do if the request reached it.
+#    port does answer - is section 3, which can only pass if the request reached
+#    the box's proxy.
 PUB_PORT=1
 gateway=""
 for cand in 45123 45124 45125 45126; do
@@ -328,7 +340,7 @@ note "host daemon socket not reachable"
 
 # 7. State scope. A daemon executes tool calls in the box it was started in, so
 #    two sessions sharing one daemon means the second session's tools run inside
-#    the first session's box, with its workspace, allowlist and doors. Interactive
+#    the first session's box, with its workspace and doors. Interactive
 #    sessions share (that is what --resume needs), ACP clients share one pool by
 #    default because a daemon per worker is a process per worker, and the opt-outs
 #    are explicit so a caller that cares about isolation can say so.
@@ -363,30 +375,14 @@ JCODE_SANDBOX_POOL=acp box sh -c 'touch "$1/probe" 2>/dev/null && exit 1 || exit
     fail "a pooled client can write into the pool runtime dir"
 note "acp shares the default pool, read-only in the client box"
 
-# The pool's lock is held by the keeper and by nothing the keeper started.  Both
-# lock descriptors are closed for the box and for the egress proxy because the
-# proxy outlives a wrapper that is killed outright: a proxy holding keeper.lock
-# would keep a killed keeper's pool dead, since every replacement would find the
-# lock taken. Asserted through /proc because that is where the answer is.
+# The pool's lock is held by the keeper and by nothing the keeper started. Both
+# lock descriptors are closed for the box because the box can outlive a wrapper
+# killed outright: a box holding keeper.lock would keep a killed keeper's pool
+# dead, since every replacement would find the lock taken. Asserted through
+# /proc because that is where the answer is.
 pool_state="$WORK/state/sessions/pool-acp"
 keeper_pid="$(cat "$pool_state/owner.pid" 2>/dev/null)" ||
     fail "the acp pool has no owner.pid"
-# The keeper's own proxy, selected by the session argument it was started with
-# rather than by "any proxy for this pool": clients of a pool have proxies too,
-# and those belong to the client's lifetime.
-session_proxies() {
-    local p cmd
-    for p in /proc/[0-9]*; do
-        # The braces matter: the redirection is what fails when a pid is gone,
-        # and its message is printed by the shell, not by `tr`.
-        cmd="$( { tr '\0' ' ' <"$p/cmdline"; } 2>/dev/null ) " || continue
-        case "$cmd" in *jcode-sandbox-egress*) ;; *) continue ;; esac
-        case "$cmd" in *"--session $1 "*) printf '%s\n' "${p#/proc/}" ;; esac
-    done
-}
-keeper_proxy="$(session_proxies "pool-acp-$keeper_pid")"
-[ -n "$keeper_proxy" ] ||
-    fail "the acp pool has no egress proxy, so the lock holders prove nothing"
 holders="$(for f in /proc/[0-9]*/fd/*; do
     if [ "$(readlink "$f" 2>/dev/null)" = "$pool_state/keeper.lock" ]; then
         f="${f#/proc/}"
@@ -395,15 +391,8 @@ holders="$(for f in /proc/[0-9]*/fd/*; do
 done | sort -u | tr '\n' ' ')"
 [ "$holders" = "$keeper_pid " ] ||
     fail "keeper.lock is held by '$holders', not only by keeper $keeper_pid"
-note "the pool lock is held by the keeper, not by its proxy or its box"
+note "the pool lock is held by the keeper, not by its box"
 JCODE_SANDBOX_POOL=acp wrap pool stop acp >/dev/null 2>&1 || true
-# The keeper's proxy outlives a keeper killed outright, because the box and the
-# daemon inside it do and they still need a door; a stop is what reaps it.
-for pid in $keeper_proxy; do
-    kill -0 "$pid" 2>/dev/null &&
-        fail "the pool's egress proxy $pid outlived pool stop"
-done
-note "stop takes the pool's egress proxy with it"
 
 a="$(JCODE_SANDBOX_POOL=none JCODE_SANDBOX_BIN="$stub" jbox acp --x)" ||
     fail "an opted-out acp launch did not report its runtime dir"
@@ -429,8 +418,7 @@ note "per-client state is separate and removed on exit"
 #    launch prunes by that.
 JCODE_SANDBOX_SESSION=1 JCODE_SANDBOX_WORKSPACE="$WORK/ws" \
     JCODE_SANDBOX_STATE="$WORK/state" JCODE_SANDBOX_CACHE="$WORK/cache" \
-    JCODE_SANDBOX_LOGDIR="$WORK/logs" JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" \
-    JCODE_SANDBOX_EGRESS="$EGRESS" JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
+    JCODE_SANDBOX_LOGDIR="$WORK/logs" JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
     "$WRAPPER" --exec sleep 30 >/dev/null 2>&1 &
 live_pid=$!
 sleep 2
@@ -466,7 +454,7 @@ note "a symlinked providers file is replaced, not followed"
 
 # With no host config to install, a session's own saved config survives: the
 # install is "copy the host's file in", not "reset this file every launch".
-# HOME is faked to hide the host's config, so the toolchain that runs the proxy
+# HOME is faked to hide the host's config, so the toolchain that runs jcode
 # (a mise shim on PATH) is told where it lives instead of looking under $HOME.
 fakehome="$WORK/fakehome"
 realhome="$HOME"
@@ -479,7 +467,6 @@ MISE_CACHE_DIR="$realhome/.cache/mise" \
 MISE_STATE_DIR="$realhome/.local/state/mise" \
 JCODE_SANDBOX_WORKSPACE="$WORK/ws" JCODE_SANDBOX_STATE="$WORK/state" \
 JCODE_SANDBOX_CACHE="$WORK/cache" JCODE_SANDBOX_LOGDIR="$WORK/logs" \
-JCODE_SANDBOX_ALLOWLIST="$WORK/allowlist" JCODE_SANDBOX_EGRESS="$EGRESS" \
 JCODE_SANDBOX_AI_JAIL="$AI_JAIL" \
     "$WRAPPER" --exec true >"$WORK/keep-run" 2>&1 ||
     fail "a launch with no host config failed: $(cat "$WORK/keep-run")"

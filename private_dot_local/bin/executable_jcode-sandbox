@@ -13,9 +13,10 @@
 #   jcode-sandbox --status         # what the sandbox can see
 #   jcode-sandbox --exec CMD ...   # run one command in the box (no jcode)
 #
-# The box itself is ai-jail's: namespaces, the tmpfs $HOME, the forwarded ports,
-# and Landlock, seccomp and rlimits around the command. This script owns what
-# ai-jail does not: jcode's state, and the one thing that leaves the box.
+# The box itself is ai-jail's: namespaces, the tmpfs $HOME, the filtered egress,
+# the forwarded ports, and Landlock, seccomp and rlimits around the command.
+# This script owns what ai-jail does not: jcode's state, and the doors into the
+# box.
 #
 #   - the workspace, read-write (JCODE_SANDBOX_WORKSPACE, default ~/Dev)
 #   - the toolchain, read-only: ~/.local/bin, ~/.local/share/mise (installs and
@@ -37,14 +38,17 @@
 # JCODE_SANDBOX_ENV_PASSTHROUGH.
 #
 # The network is a namespace of its own, with no address, no route and no
-# resolver, and one forwarded port per door:
-#   - 127.0.0.1:4000, the model gateway, so the agent can still think
-#   - a port chosen for this launch, a CONNECT-only proxy whose allowlist and
-#     address checks are what the internet means here (see
-#     jcode-sandbox-egress), handed to the session as HTTPS_PROXY
-#   - any extra door named in JCODE_SANDBOX_DOORS (name=port), forwarded the
-#     same way, which is how a keyed API gateway is added without widening
-#     anything
+# resolver. ai-jail's filtered egress is the only way out, opened with
+# `--allow-any-host`: any public host, on 443 or 80, with private addresses and
+# loopback refused and one JSON line per connection in net-egress.log. A name is
+# resolved once, every answer is checked, and only a checked address is dialled,
+# so a session cannot reach an internal address by naming it.
+#
+# Doors are forwarded host loopback ports, layered on top of that:
+#   - 4000, the model gateway, so the agent can still think
+#   - any extra door named in JCODE_SANDBOX_DOORS (name=port), which is how a
+#     keyed API gateway is added
+# Both are loopback, so NO_PROXY keeps them away from the proxy and its log.
 # JCODE_SANDBOX_NETWORK=shared puts the sandbox back in the host namespace,
 # where every loopback service is reachable again; it exists for the debugging
 # case "is the sandbox or the network in the way", not as a normal mode.
@@ -56,9 +60,9 @@ STATE_BASE="${JCODE_SANDBOX_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-s
 # history work across launches, and one user wants one daemon. Concurrent ACP
 # clients do not share it. A daemon executes tool calls in the process tree and
 # namespace it was started in, so a daemon shared between boxes means the second
-# session's tools run inside the first session's box, with its workspace,
-# allowlist and doors - and when the first session exits, the second loses its
-# daemon mid-turn. So the key comes from the invocation, not from the user:
+# session's tools run inside the first session's box, with its workspace and
+# doors - and when the first session exits, the second loses its daemon
+# mid-turn. So the key comes from the invocation, not from the user:
 #
 #   jcode-sandbox                 -> $STATE_BASE                shared, kept
 #   jcode-sandbox acp ...         -> $STATE_BASE/sessions/pool-acp        one pool, kept
@@ -136,8 +140,6 @@ esac
 # with a symlink and the next launch's redirect would truncate whatever it
 # points at. A directory the sandbox is never given cannot be prepared that way.
 LOGDIR="${JCODE_SANDBOX_LOGDIR:-${XDG_STATE_HOME:-$HOME/.local/state}/jcode-sandbox-logs}"
-ALLOWLIST="${JCODE_SANDBOX_ALLOWLIST:-${XDG_CONFIG_HOME:-$HOME/.config}/jcode-sandbox/allowlist}"
-EGRESS_PROXY="${JCODE_SANDBOX_EGRESS:-$HOME/.local/bin/jcode-sandbox-egress}"
 # Extra doors, "name=port" separated by commas, e.g. api=8095 for a keyed API
 # gateway. Each becomes a socket and a loopback listener on the same port; the
 # gateway keeps its own credentials, so the sandbox never holds one.
@@ -207,9 +209,16 @@ if [ -z "$AI_JAIL_BIN" ]; then
 else
     AI_JAIL_MISSING=0
 fi
-if [ "$NETWORK" = "isolated" ]; then
-    [ -x "$EGRESS_PROXY" ] ||
-        die "egress proxy $EGRESS_PROXY missing (chezmoi apply), or set JCODE_SANDBOX_NETWORK=shared"
+# The egress policy is one ai-jail flag, so a build without it is a build this
+# wrapper cannot run: the flag does not announce itself as missing (3.10 accepts
+# `--allow-host '*'` and matches nothing, and an unknown flag is a launch error
+# at best), so it is checked against the binary here, by name.
+if [ "$NETWORK" = "isolated" ] && [ -n "$AI_JAIL_BIN" ]; then
+    ai_jail_help="$("$AI_JAIL_BIN" --help 2>/dev/null || true)"
+    case "$ai_jail_help" in
+        *--allow-any-host*) ;;
+        *) die "ai-jail at $AI_JAIL_BIN has no --allow-any-host: it needs a build with marko-k0/ai-jail#3 or a release that includes it (set JCODE_SANDBOX_AI_JAIL), or run with JCODE_SANDBOX_NETWORK=shared" ;;
+    esac
 fi
 
 # Mounts that only exist on some machines must not abort every session.
@@ -241,38 +250,14 @@ for d in "$HOME/.local/bin" "$HOME/.local/share/mise" "$HOME/.config/mise"; do
         OPTIONAL_MAPS+=(--map "$d")
     fi
 done
-# The host-side processes serving the session.
-HOST_PIDS=()
-# The loopback port the egress proxy listens on, chosen per launch: a fixed port
-# would let only one sandbox run at a time.
-PROXY_PORT=""
-# The proxy's own log. It is per launch and created exclusively because an
-# earlier launch's proxy may still be alive for a moment after its cleanup, and
-# a shared, truncated file lets that older process write at its old offset: a
-# launch then reads a port nobody is listening on.
-PROXY_LOG=""
-
+# The proxy is threaded into the box's own ai-jail process and dies with it, so
+# nothing on the host outlives a launch: the cleanup is only this launch's own
+# state directory.
 net_down() {
-    local status="${1:-0}"
-    # A trap has to run every line: a process that is already gone makes `kill`
-    # fail, and under `set -e` that used to abort the cleanup halfway.
-    set +e
-    local pid
-    for pid in "${HOST_PIDS[@]:-}"; do
-        [ -n "$pid" ] && kill "$pid" 2>/dev/null
-    done
-    HOST_PIDS=()
-    PROXY_PORT=""
-    # A failed launch keeps its log, because that is the only record of why.
-    if [ -n "$PROXY_LOG" ] && [ -f "$PROXY_LOG" ] && [ "$status" = 0 ]; then
-        rm -f "$PROXY_LOG"
-    elif [ -n "$PROXY_LOG" ]; then
-        printf 'jcode-sandbox: proxy log kept at %s\n' "$PROXY_LOG" >&2
-    fi
-    PROXY_LOG=""
     # A per-client state directory belongs to this launch and dies with it: the
     # daemon inside the box is already gone by now, so nothing else holds it.
     # Only the pattern this script makes is removed, never a pooled or shared one.
+    set +e
     case "$STATE" in
         "$STATE_BASE"/sessions/session-*) [ -d "$STATE" ] && rm -rf "$STATE" ;;
     esac
@@ -285,8 +270,11 @@ net_down() {
 DOOR_NAMES=()
 DOOR_PORTS=()
 
-net_up() {
-    local spec specs name port waited proxy_args=()
+# Validates JCODE_SANDBOX_DOORS and fills DOOR_PORTS. Every entry is a port the
+# kernel may refuse to forward, so a malformed one is a launch error, not a
+# silently missing door.
+parse_doors() {
+    local spec specs name port
     DOOR_PORTS=(4000)
     DOOR_NAMES=(llm)
     if [ -n "$DOORS" ]; then
@@ -319,50 +307,6 @@ net_up() {
             DOOR_PORTS+=("$port")
         done
     fi
-
-    # The egress door is the proxy itself, on a loopback port the kernel picks:
-    # concurrent sessions cannot then collide on a fixed one, and a port already
-    # taken is chosen around instead of failing the launch. ai-jail forwards that
-    # port into the namespace, so the proxy is the only way out.
-    #
-    # The proxy reports the port it bound, and that line is where it comes from:
-    # the value is not guessed, and no probe connection is made (a probe would
-    # reach the proxy as a malformed request and land in its audit log).
-    PROXY_LOG="$(mktemp "$LOGDIR/net-proxy.XXXXXXXX.log")" ||
-        die "could not create a log under $LOGDIR"
-    # 8 and 9 are this launch's locks (see prepare_state and the keeper
-    # dispatch); the proxy outlives a SIGKILLed wrapper, so it must not hold them.
-    #
-    # Its own lifetime is decided by whose box it serves. A session's box dies with
-    # the wrapper (`--die-with-parent`), so the proxy goes with it too, and a
-    # SIGKILL cannot leave a listener behind. A keeper's box does not die with the
-    # keeper - that is what lets the next launch adopt the daemon - so its proxy
-    # stays until `pool stop` reaps it, or the daemon it serves would lose the
-    # internet the moment its keeper was killed.
-    proxy_args=()
-    if [ "$KEEPER_MODE" != 1 ]; then
-        proxy_args+=(--exit-with-parent)
-    fi
-    "$EGRESS_PROXY" \
-        --listen 127.0.0.1:0 \
-        --allowlist "$ALLOWLIST" \
-        --log "$LOGDIR/net-egress.log" \
-        --session "$(basename "$STATE")-$$" \
-        "${proxy_args[@]}" \
-        >"$PROXY_LOG" 2>&1 8>&- 9>&- &
-    HOST_PIDS+=("$!")
-    waited=0
-    while [ "$waited" -lt 200 ]; do
-        PROXY_PORT="$(sed -n 's/^egress proxy on 127\.0\.0\.1:\([0-9][0-9]*\): .*/\1/p' \
-            "$PROXY_LOG" 2>/dev/null | tail -1)"
-        [ -n "$PROXY_PORT" ] && return 0
-        # A proxy that died (port exhausted, bad allowlist) is reported now
-        # rather than waited for.
-        kill -0 "${HOST_PIDS[0]}" 2>/dev/null || break
-        sleep 0.05
-        waited=$((waited + 1))
-    done
-    die "the egress proxy did not come up (see $PROXY_LOG)"
 }
 
 # The box is ai-jail's, with the per-launch policy spelled out here rather than
@@ -423,21 +367,18 @@ sandbox() {
     # walk an empty port list first.
     local run_argv=(-- /bin/sh -c "$WAITER" jcode-sandbox)
     if [ "$NETWORK" = "isolated" ]; then
-        # Proxy settings reach only the one door that is a proxy. litellm and
-        # any extra door are dialled directly on loopback, which NO_PROXY keeps
-        # out of the proxy and its audit log.
-        env_args+=(
-            --env "HTTPS_PROXY=http://127.0.0.1:$PROXY_PORT"
-            --env "HTTP_PROXY=http://127.0.0.1:$PROXY_PORT"
-            --env "NO_PROXY=127.0.0.1,localhost,::1"
-            --env "no_proxy=127.0.0.1,localhost,::1"
-        )
-        net_args=(--no-network)
+        # The whole egress policy: any public host, 443 and 80 only, private
+        # addresses and loopback refused, and one line per connection in the log
+        # below. The name is resolved on the host with the answer checked, so a
+        # host that resolves into a private range is refused rather than dialled.
+        net_args=(--no-network --allow-any-host)
+        # One JSON line per connection, which is what makes the refusals auditable
+        # without reading the box.
+        net_args+=(--egress-log "$LOGDIR/net-egress.log")
         local port
         for port in "${DOOR_PORTS[@]}"; do
             net_args+=(--forward-port "$port")
         done
-        net_args+=(--forward-port "$PROXY_PORT")
         # The in-box end of a forwarded port is a relay ai-jail starts inside
         # the namespace, and it is not always listening by the time the command
         # runs (measured: a client that dials at once got connection refused in
@@ -446,7 +387,7 @@ sandbox() {
         # waiter for that reason, which polls /proc rather than connecting: a
         # probe would reach the proxy as a malformed request and land in its
         # audit log.
-        env_args+=(--env "JCODE_SANDBOX_WAIT_PORTS=${DOOR_PORTS[*]} $PROXY_PORT")
+        env_args+=(--env "JCODE_SANDBOX_WAIT_PORTS=${DOOR_PORTS[*]}")
     else
         net_args=(--network)
         run_argv=(--)
@@ -513,24 +454,6 @@ sandbox() {
 pool_daemon_up() {
     [ -f "$RUN/jcode-daemon.lock" ] && [ -S "$RUN/jcode.sock" ] &&
         ! flock -n "$RUN/jcode-daemon.lock" true 2>/dev/null
-}
-
-# The keeper's EXIT trap closes the egress door, and `jcode server stop` returns
-# as soon as it has signalled: measured, 0.03s, while the daemon still held its
-# lock more than a second later. Without this wait the door shuts under a daemon
-# that is still shutting down, which is the opposite of what pool_stop documents
-# ("a daemon that is still being stopped keeps its door while it does"). Bounded,
-# because a wedged daemon must not hold a stop open forever; the caller then
-# warns and the proxy is reaped anyway.
-drain_keeper_daemon() {
-    [ "${KEEPER_MODE:-0}" = 1 ] || return 0
-    pool_daemon_up || return 0
-    for _ in $(seq 1 50); do
-        pool_daemon_up || return 0
-        sleep 0.2
-    done
-    warn "pool ${POOL_NAME:-?}: the daemon is still stopping; closing its door anyway"
-    return 0
 }
 
 # `kill -0` alone is not enough: a keeper that died abruptly leaves its pid
@@ -659,49 +582,6 @@ pool_stop_box() {
     done
 }
 
-pool_stop_proxy() {
-    # A keeper's egress proxy deliberately outlives its keeper, because the box and
-    # the daemon inside it do, and taking it away would leave that daemon without
-    # an internet door. A stop is where it goes: once the pool is stopped there is
-    # nothing left for it to serve, and a box that died on its own leaves it with
-    # nothing at all, so this runs whatever the daemon did.
-    #
-    # It is identified by its session argument, "pool-<name>-<pid>", which is the
-    # only pool-specific thing on its command line. The pid part has to be a
-    # number: without that, stopping pool "a" would also match the session of pool
-    # "a-b", and take its door with it.
-    #
-    # The argv is read as NUL-separated tokens rather than flattened into a
-    # string: "--session" then has to be a token of its own, and its value is the
-    # next one, so a path or a flag elsewhere on the command line cannot be
-    # mistaken for it.
-    local p pid arg sess rest egress next_is_session
-    for p in /proc/[0-9]*; do
-        pid="${p#/proc/}"
-        [ -r "$p/cmdline" ] || continue
-        egress=0
-        sess=""
-        next_is_session=0
-        while IFS= read -r -d '' arg; do
-            if [ "$next_is_session" = 1 ]; then
-                sess="$arg"
-                next_is_session=0
-                continue
-            fi
-            case "$arg" in
-                *jcode-sandbox-egress*) egress=1 ;;
-                --session) next_is_session=1 ;;
-            esac
-        done <"$p/cmdline" 2>/dev/null || true
-        [ "$egress" = 1 ] || continue
-        [ -n "$sess" ] || continue
-        case "$sess" in "pool-$POOL_NAME-"*) ;; *) continue ;; esac
-        rest="${sess#"pool-$POOL_NAME-"}"
-        case "$rest" in ''|*[!0-9]*) continue ;; esac
-        kill -TERM "$pid" 2>/dev/null || true
-    done
-}
-
 pool_stop() {
     local pid fd
     pid="$(cat "$STATE/owner.pid" 2>/dev/null || true)"
@@ -710,9 +590,9 @@ pool_stop() {
     fi
     # The lock pool_ensure holds while it starts a keeper. Without it, a client
     # that starts the pool again between the keeper we signal here and the
-    # cleanup below would have its owner.pid/owner.since deleted, and its proxy
-    # reaped, by a stop that is no longer about it. Taken after the unit check so
-    # a pool owned by systemd fails fast instead of waiting.
+    # cleanup below would have its owner.pid/owner.since deleted by a stop that
+    # is no longer about it. Taken after the unit check so a pool owned by systemd
+    # fails fast instead of waiting.
     mkdir -p "$STATE"
     exec {fd}>"$STATE/owner.lock" || die "pool: cannot open $STATE/owner.lock"
     if ! flock -w 30 "$fd"; then
@@ -736,8 +616,8 @@ pool_stop() {
     rm -f "$STATE/owner.pid" "$STATE/owner.since"
     # The keeper stops the daemon on TERM; this is the check that it did, and it
     # is what `pool status` will report afterwards. `down` rather than an early
-    # return, because the proxy has to be reaped either way: it outlives both its
-    # keeper and, when the box died on its own, everything else that refers to it.
+    # return, because the box has to go either way: a box that outlived its
+    # daemon still holds the namespace, and with it the egress.
     local down=0
     for _ in $(seq 1 10); do
         pool_daemon_up || { down=1; break; }
@@ -751,8 +631,9 @@ pool_stop() {
         done
         [ "$down" = 0 ] && pool_stop_box KILL
     fi
-    # Last, so a daemon that is still being stopped keeps its door while it does.
-    pool_stop_proxy
+    # Killing the box is what closes its egress too: ai-jail's proxy belongs to
+    # the ai-jail process running that box, so an orphaned one would keep both a
+    # door and the daemon lock with nobody able to reach either.
     sleep 1
     pool_daemon_up && warn "pool $POOL_NAME: the daemon is still holding $RUN/jcode-daemon.lock"
     exec {fd}>&-
@@ -803,9 +684,8 @@ prepare_state() {
         # purpose, so it is not locked: nothing prunes a pool directory.
         # fd 8 (and fd 9 for a pool keeper, below). The numbers are fixed
         # because every process this launch starts has to be started with them
-        # closed: a descriptor that travels into something which outlives the
-        # wrapper - the egress proxy when a SIGKILL bypasses the cleanup - keeps
-        # the lock held and the state unprunable.
+        # closed: the box outlives a wrapper killed with SIGKILL, and a descriptor
+        # that travels into it keeps the lock held and the state unprunable.
         case "$SESSION_KEY" in
             session-*)
                 exec 8>"$STATE/session.lock" ||
@@ -893,10 +773,6 @@ run_box() {
 
 on_signal() {
     # The exit code says which signal arrived; the EXIT trap does the cleanup.
-    # A keeper owns the pool's door, so it waits for the daemon to finish
-    # stopping first: the cleanup would otherwise close the door on a daemon that
-    # is still draining. Clients have no daemon and skip it.
-    drain_keeper_daemon
     if [ -n "$BOX_PID" ]; then
         kill -TERM "$BOX_PID" 2>/dev/null
     fi
@@ -1028,12 +904,12 @@ if [ "${1:-}" = "--status" ]; then
             "$(pool_daemon_up && echo running || echo stopped)"
     fi
     if [ "$NETWORK" = "isolated" ]; then
-        printf 'box: %s\nallowlist: %s\n' "${AI_JAIL_BIN:-not installed}" "$ALLOWLIST"
+        printf 'box: %s\negress: any public host on 443/80 (private addresses refused)\n' \
+            "${AI_JAIL_BIN:-not installed}"
         if [ -n "$DOORS" ]; then
             printf 'extra doors: %s\n' "$DOORS"
         fi
-        net_up
-        printf 'egress door: 127.0.0.1:%s\n' "$PROXY_PORT"
+        parse_doors
         printf '%s\n' '--- net-egress.log:'
         tail -5 "$LOGDIR/net-egress.log" 2>/dev/null || true
     fi
@@ -1111,10 +987,7 @@ fi
     die "ai-jail not found (mise installs the pinned version: chezmoi apply)"
 
 if [ "$NETWORK" = "isolated" ]; then
-    if [ ! -r "$ALLOWLIST" ]; then
-        warn "no allowlist at $ALLOWLIST: the egress door refuses every host"
-    fi
-    net_up
+    parse_doors
 fi
 if [ -n "$EXEC_MODE" ]; then
     run_box "$@"

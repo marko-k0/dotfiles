@@ -36,15 +36,8 @@ WORK="$(mktemp -d)"
 # a CI runner keeps a box and a stub daemon after the step ends.
 cleanup() {
     sb pool stop lab >/dev/null 2>&1 || true
-    # The proxies this script started by hand to stand in for orphans are stopped
-    # by pid, never by a pattern: a pattern would reach a real pool of the same
-    # name on this machine and take a live session's door with it.
-    if [ "${#HAND_STARTED[@]}" -gt 0 ]; then
-        kill "${HAND_STARTED[@]}" 2>/dev/null || true
-    fi
     rm -rf "$WORK"
 }
-HAND_STARTED=()
 trap cleanup EXIT
 mkdir -p "$WORK/ws" "$WORK/logs"
 POOL="$WORK/state/sessions/pool-lab"
@@ -223,32 +216,6 @@ kill "$bystander" 2>/dev/null
 wait "$bystander" 2>/dev/null
 [ -e "$POOL/owner.pid" ] && fail "pool stop left the forged owner.pid in place"
 note "a pid file that points at another process is not signalled"
-
-# 6c. A keeper's proxy outlives its keeper, and a box that died on its own leaves
-#     it with nothing to serve, so a stop has to reap it even when the daemon is
-#     already down: that is the path an early return would skip. Two proxies are
-#     started by hand, one for this pool and one for a pool whose name this one is
-#     a prefix of, because a prefix match would take the second one's door too.
-EGRESS="$ROOT/private_dot_local/bin/executable_jcode-sandbox-egress"
-: >"$WORK/allowlist"
-"$EGRESS" --listen 127.0.0.1:0 --allowlist "$WORK/allowlist" \
-    --log "$WORK/logs/orphan.log" --session "pool-lab-999999" >/dev/null 2>&1 &
-mine=$!
-"$EGRESS" --listen 127.0.0.1:0 --allowlist "$WORK/allowlist" \
-    --log "$WORK/logs/orphan.log" --session "pool-lab-extra-999998" >/dev/null 2>&1 &
-theirs=$!
-HAND_STARTED=("$mine" "$theirs")
-sleep 1
-if ! kill -0 "$mine" 2>/dev/null || ! kill -0 "$theirs" 2>/dev/null; then
-    fail "the hand-started proxies did not come up"
-fi
-sb pool stop lab >/dev/null 2>&1
-kill -0 "$mine" 2>/dev/null && fail "pool stop left the pool's proxy $mine listening"
-kill -0 "$theirs" 2>/dev/null || fail "pool stop took another pool's proxy $theirs with it"
-kill "$theirs" 2>/dev/null
-wait "$theirs" 2>/dev/null
-HAND_STARTED=("$mine")
-note "stop reaps the pool's proxy, and only that one"
 
 # 7. A client that must not start anything says so instead of failing obscurely.
 JCODE_SANDBOX_POOL=lab JCODE_SANDBOX_POOL_AUTOSTART=0 sb --exec true >"$WORK/noauto" 2>&1 &&

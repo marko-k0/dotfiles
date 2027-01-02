@@ -2,18 +2,14 @@
 #
 # The box is ai-jail's: its own network namespace, no route, Landlock, seccomp,
 # rlimits and a tmpfs $HOME. This file is the standing posture for a hand-run
-# `ai-jail jcode`; the wrapper (~/.local/bin/jcode-sandbox) passes its own
-# per-launch policy on the command line instead, because a session must not
-# depend on this file having been applied.
+# `ai-jail jcode`; the wrapper (~/.local/bin/jcode-sandbox) passes the same
+# policy on its command line instead, because a session must not depend on this
+# file having been applied.
 #
 # Egress: `network = false` suppresses the built-in allowlist (github and the
-# package registries), which leaves the namespace with no route at all. The only
-# way out is then a forwarded port, and the wrapper forwards the local egress
-# proxy: one allowlist, one address guard, one audit line per decision. The proxy
-# is also the only place that can say "any public host", because it resolves the
-# name and checks the answer; ai-jail cannot express a wildcard (`--allow-host
-# '*'` has no effect) and its `--network` posture shares the host namespace
-# outright, host loopback included.
+# package registries) and leaves the namespace with no route, so ai-jail's
+# filtered proxy is the only way out. `allow_any_host` widens that from the list
+# to any public host on 443 and 80, with private addresses and loopback refused.
 #
 # Toolchain caches stay on, which is ai-jail's default: they are jail-owned
 # copies on disk, and a session that builds should not fill the tmpfs $HOME and
@@ -25,8 +21,8 @@
 # the account pool. jcode's state is mapped by whoever starts the session.
 agent_state = false
 # The model gateway. Host loopback services are reachable only through a
-# forwarded port; the egress proxy is a second one, on a port chosen per launch,
-# so it is not here.
+# forwarded port.
 forward_ports = [4000]
-# No built-in allowlist: a forwarded proxy is the only way out.
+# No built-in allowlist: the filtered proxy is the only way out.
 network = false
+allow_any_host = true
