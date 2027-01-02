@@ -189,9 +189,12 @@ chezmoi apply                        # renders config.toml, installs, re-links
 
 `chezmoi apply` alone would fail on purpose: the hook installs with `--locked`,
 so a version that is not in `mise.lock` is rejected instead of fetched. Run
-`./lock.sh` *before* applying; CI runs `./lock.sh --check` and fails on any
-diff, which is how a republished artifact (same version, different digest) gets
-caught.
+`./lock.sh` *before* applying; CI runs `./lock.sh --check` and fails when the
+lock does not satisfy the manifest, so a bump that was not locked is caught
+before it reaches a machine. A republished artifact (same version, different
+digest) is caught by the install itself: `--locked` refuses a download whose
+hash is not the one recorded. `./lock.sh --bump` also re-resolves version
+ranges, which is how upstream patch releases are taken deliberately.
 
 `version: "latest"` opts a single tool back into tracking upstream.
 
@@ -978,7 +981,8 @@ of being fetched and trusted.
 
 - Regenerate after any pin change: `./lock.sh`, then commit. `./update.sh` only
   reports drift (`./lock.sh --check`); a version bump is an explicit, reviewable
-  diff.
+  diff. The check starts from the committed lock, so an upstream patch release
+  under a semver range is not drift; `./lock.sh --bump` takes those on purpose.
 - mise itself is pinned (`mise_version` in `software.yaml`) because the lock's
   digests come from the aqua-registry snapshot bundled with a mise release.
   Regenerating with a different mise version changes the lock, so the hook

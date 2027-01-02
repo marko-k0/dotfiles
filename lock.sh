@@ -8,9 +8,19 @@
 # in software.yaml, because mise bundles the aqua-registry snapshot that
 # supplies the digests.
 #
+# Both modes start from the committed lock: `mise lock` keeps locked versions
+# unless it has to move them, so the result changes when the manifest does
+# (a version bumped in software.yaml, a tool added or removed) and not when a
+# registry publishes a new patch under a semver range. That distinction is the
+# whole point: an npm-backed tool's dependency sidecar used to be re-resolved
+# from scratch on every run, so an unrelated upstream patch made CI red on
+# every branch with nothing in this repo to fix. Use `--bump` to take those
+# upstream updates on purpose.
+#
 # Usage:
-#   ./lock.sh            # rewrite the committed lock
-#   ./lock.sh --check    # exit non-zero if the lock is not current (CI)
+#   ./lock.sh            # write the lock, keeping locked versions that still match
+#   ./lock.sh --check    # exit non-zero if the manifest needs a lock change (CI)
+#   ./lock.sh --bump     # also re-resolve version ranges, then write
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,10 +36,12 @@ LOCK="$REPO_DIR/private_dot_config/mise/mise.lock"
 SIDE="$REPO_DIR/private_dot_config/mise/dot_mise/locks"
 
 mode="write"
+bump=0
 case "${1:-}" in
     --check) mode="check" ;;
+    --bump) bump=1 ;;
     "") ;;
-    *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--check|--bump]" >&2; exit 2 ;;
 esac
 
 pinned="$(sed -n 's/^  mise_version: "\(.*\)"/\1/p' "$DATA" | head -1)"
@@ -69,7 +81,26 @@ chezmoi execute-template --source "$REPO_DIR" \
 
 export MISE_DATA_DIR="$work/data" MISE_CONFIG_DIR="$work/cfg"
 "$MISE_BIN" trust -q "$work/mise.toml" 2>/dev/null || true
-(cd "$work" && "$MISE_BIN" lock)
+
+# Seed the committed lock before locking, so `mise lock` starts from what is
+# already pinned instead of resolving every range from nothing. Both the lock
+# and the npm dependency sidecars go in, because mise addresses the sidecars by
+# relative path and would otherwise consider them absent and rebuild them.
+# A sidecar the repo does not have stays absent, so the diff below still reports
+# it: seeding must not hide a lock that is missing a file.
+if [ -f "$LOCK" ]; then
+    cp "$LOCK" "$work/mise.lock"
+fi
+if [ -d "$SIDE" ]; then
+    mkdir -p "$work/.mise/locks"
+    cp -R "$SIDE/." "$work/.mise/locks/"
+fi
+
+lock_args=()
+if [ "$bump" = 1 ]; then
+    lock_args+=("--bump")
+fi
+(cd "$work" && "$MISE_BIN" lock "${lock_args[@]}")
 
 if [ "$mode" = "check" ]; then
     rc=0

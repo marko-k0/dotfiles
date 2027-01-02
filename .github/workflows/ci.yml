@@ -580,10 +580,17 @@ jobs:
           done
           echo "one owner per tool: OK"
 
-      - name: mise.lock is current and reproducible
-        # A version bump is supposed to change the lock. A digest change for an
-        # unchanged version means an upstream artifact was republished, which
-        # is exactly the event this gate exists to surface.
+      - name: mise.lock is current
+        # The check seeds the committed lock, so `mise lock` keeps what is
+        # already pinned and only moves what the manifest forces it to move. It
+        # fails on a version bumped in software.yaml, on a tool added or
+        # removed, and on a sidecar file the repo is missing.
+        #
+        # It does not re-verify digests: a republished artifact is caught where
+        # it matters, by `mise install --locked` in the ubuntu jobs, which
+        # refuses a download whose hash is not the one in the lock. Doing both
+        # here is what made this gate time-sensitive, because re-resolving the
+        # npm sidecars picks up whatever patch the registry published today.
         run: |
           set -euo pipefail
           test "$(mise --version | awk '{print $1}')" = "$MISE_VERSION"
