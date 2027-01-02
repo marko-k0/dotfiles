@@ -50,7 +50,72 @@ jobs:
         # -x: follow the source=/etc/os-release directives in the scripts.
         # mise x, not apt: apt's shellcheck is 0.9 and would not report the
         # checks the pinned 0.12 does, so local and CI would disagree.
-        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_omni-server
+        run: mise x shellcheck@0.12.0 -- shellcheck -x init.sh update.sh lock.sh .chezmoiscripts/*.sh .github/test/*.sh private_dot_local/bin/executable_jcode-sandbox private_dot_local/bin/executable_omni-server
+      - name: Install the box (ai-jail) and its runtime
+        # Both sandbox tests below need the real box: one asserts what the
+        # network looks like inside it, the other that a pool survives without a
+        # session. The version is read from the tool manifest so it cannot drift
+        # from what chezmoi installs, and the tarball is checked against the
+        # release's own `.sha256` before it is used.
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap
+          version="$(sed -n '/"http:ai-jail":/,/version:/p' .chezmoidata/software.yaml |
+            sed -n 's/.*version: *"\([^"]*\)".*/\1/p' | head -1)"
+          [ -n "$version" ] || { echo "ERROR: no ai-jail version in software.yaml" >&2; exit 1; }
+          case "$(uname -m)" in
+            x86_64) arch=x86_64 ;;
+            aarch64 | arm64) arch=aarch64 ;;
+            *) echo "ERROR: no ai-jail build for $(uname -m)" >&2; exit 1 ;;
+          esac
+          asset="ai-jail-linux-${arch}.tar.gz"
+          base="https://github.com/akitaonrails/ai-jail/releases/download/v${version}"
+          curl -fsSL --max-time 90 -o /tmp/ai-jail.tgz "$base/$asset"
+          curl -fsSL --max-time 60 -o /tmp/ai-jail.sha256 "$base/$asset.sha256"
+          expected="$(cut -d' ' -f1 /tmp/ai-jail.sha256)"
+          actual="$(sha256sum /tmp/ai-jail.tgz | cut -d' ' -f1)"
+          [ "$expected" = "$actual" ] || {
+            echo "ERROR: ai-jail checksum mismatch: expected $expected got $actual" >&2
+            exit 1
+          }
+          tar -xzf /tmp/ai-jail.tgz -C /tmp ai-jail
+          sudo install -m 0755 /tmp/ai-jail /usr/local/bin/ai-jail
+          ai-jail -V
+      - name: Sandbox network namespace
+        # The egress policy itself is ai-jail's and is tested by its own suite.
+        # What this covers is the wiring this repo owns: the network namespace,
+        # the ports forwarded into it, the grant the wrapper asks for, and the
+        # fact that the box has no route of its own. It calls the wrapper's
+        # --exec hook, so it needs no jcode. Skips with exit 0 when the runner
+        # cannot nest namespaces, or when the pinned ai-jail predates
+        # --allow-any-host, so it cannot fail on infrastructure the sandbox does
+        # not control.
+        run: bash .github/test/netns_smoke.sh
+      - name: Sandbox pool ownership
+        # The daemon runs tool calls in the namespace it was started in, so it must
+        # not belong to a session. This asserts the owner instead: a detached
+        # keeper, recovery when the daemon or the keeper dies, and a stop that
+        # takes the daemon with it. No jcode and no internet: a stub speaks the
+        # two server subcommands the keeper needs, so it runs everywhere.
+        run: bash .github/test/pool_owner_test.sh
+      - name: jcode pool unit file
+        # The unit is what owns a pool on a machine with systemd. Verify parses it
+        # with the ExecStart path swapped for something that exists, because the
+        # wrapper is only installed by a chezmoi apply.
+        run: |
+          set -euo pipefail
+          sed -e 's|%h/.local/bin/jcode-sandbox|/bin/true|' -e 's|^WorkingDirectory=%h/Dev$|WorkingDirectory=/tmp|' \
+            private_dot_config/systemd/user/jcode-pool@.service > /tmp/jcode-pool@acp.service
+          out="$(systemd-analyze verify /tmp/jcode-pool@acp.service 2>&1)" || {
+            printf '%s\n' "$out" >&2
+            exit 1
+          }
+          printf '%s\n' "$out" | grep -q 'Unknown key' && {
+            printf '%s\n' "$out" >&2
+            exit 1
+          }
+          echo "pool unit: syntax ok"
       - name: Install chezmoi
         # Same approach as init.sh: fetch the installer to a file (an empty
         # download would otherwise exit 0) and retry, because get.chezmoi.io and
@@ -159,6 +224,7 @@ jobs:
             < private_dot_config/environment.d/90-omnigent.conf.tmpl > /tmp/render-omni-env.conf
           for want in 'OMNIGENT_AUTH_ENABLED=1' 'OMNIGENT_HARNESS_IDLE_TIMEOUT_S=0' \
             'HARNESS_ACP_PROMPT_TIMEOUT_S=900' \
+            'OMNIGENT_RUNNER_ENV_PASSTHROUGH=HARNESS_ACP_PROMPT_TIMEOUT_S' \
             'OMNIGENT_WS_ALLOWED_ORIGINS=http://127.0.0.1:6767'; do
             grep -qx "${want}" /tmp/render-omni-env.conf || {
               echo "ERROR: the environment file is missing ${want}" >&2; exit 1; }

@@ -1,0 +1,4 @@
+# Python bytecode. The checks run the scripts from the checkout, so a local
+# `py_compile` or an import leaves a __pycache__ next to them.
+__pycache__/
+*.py[cod]
